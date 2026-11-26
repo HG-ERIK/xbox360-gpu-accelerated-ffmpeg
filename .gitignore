@@ -1,0 +1,4 @@
+build/
+src/shaders/*.h
+__pycache__/
+*.pyc
