@@ -66,7 +66,7 @@ Output in `build/`: `avcodec.lib`, `avutil.lib`, `pthreads.lib`, `x360hw.lib`, `
 ```c
 #include "x360hw.h"
 
-x360hw_init(device);                          /* once, on the thread that created the device */
+x360hw_init(device);                          /* once, before any FFmpeg decoder, on the device thread */
 AVCodecContext *c = x360hw_open(1280, 720);   /* NULL: use plain FFmpeg */
 
 int got;
