@@ -4620,51 +4620,72 @@ static int gj_check_mv(const int *r, const int16_t (*m)[2], const int *rn, const
     return 0;
 }
 
-/* References (plane sets, -1 unused) and vectors (0 when unused, as FFmpeg's filter caches) of 4x4 block (x, y). */
-static void gj_block(H264Context *h, int mb_x, int mb_y, int x, int y, int r[2], int16_t m[2][2])
+/* References (plane sets, -1 unused) and vectors (0 when unused, as FFmpeg's filter caches) of the 4x4 blocks
+ * x0..x1, y0..y1 of a macroblock, into the 5 x 5 grid g at (x + dx, y + dy). */
+typedef struct GjBlk { int r[2]; int16_t m[2][2]; } GjBlk;
+
+static void gj_blocks(H264Context *h, int mb_x, int mb_y, int x0, int x1, int y0, int y1, GjBlk *g, int dx, int dy)
 {
-    const int mb_xy = mb_x + mb_y * h->mb_stride, b_xy = h->mb2b_xy[mb_xy] + x + y * h->b_stride;
+    const int mb_xy = mb_x + mb_y * h->mb_stride, mb_type = h->cur_pic.f.mb_type[mb_xy];
     const GpuSliceRefs *t = &ff_h264_gpujob_slices[GJ_MB[mb_x + mb_y * h->mb_width].slice & 255];
-    const int mb_type = h->cur_pic.f.mb_type[mb_xy];
-    int l;
+    int l, x, y;
     for (l = 0; l < 2; l++) {           /* a list the macroblock does not use: its ref_index is stale (not written) */
-        int ri = USES_LIST(mb_type, l) ? h->cur_pic.f.ref_index[l][4 * mb_xy + (y >> 1) * 2 + (x >> 1)] : -1;
-        r[l] = ri < 0 ? -1 : ri < 32 ? t->set[l][ri] : 100 + ri;
-        m[l][0] = ri < 0 ? 0 : h->cur_pic.f.motion_val[l][b_xy][0];
-        m[l][1] = ri < 0 ? 0 : h->cur_pic.f.motion_val[l][b_xy][1];
+        const int use = USES_LIST(mb_type, l);
+        for (y = y0; y <= y1; y++)
+            for (x = x0; x <= x1; x++) {
+                GjBlk *b = &g[(y + dy) * 5 + x + dx];
+                int ri = use ? h->cur_pic.f.ref_index[l][4 * mb_xy + (y >> 1) * 2 + (x >> 1)] : -1;
+                b->r[l] = ri < 0 ? -1 : ri < 32 ? t->set[l][ri] : 100 + ri;
+                if (ri < 0) {
+                    b->m[l][0] = b->m[l][1] = 0;
+                } else {
+                    const int16_t *v = h->cur_pic.f.motion_val[l][h->mb2b_xy[mb_xy] + x + y * h->b_stride];
+                    b->m[l][0] = v[0];
+                    b->m[l][1] = v[1];
+                }
+            }
     }
+}
+
+static uint8_t *gj_bmask_out;
+
+/* One macroblock row of ff_h264_gpujob_bmasks (a job of FFmpeg's slice threads). */
+static int gj_bmask_row(AVCodecContext *avctx, void *arg, int mb_y, int thread)
+{
+    H264Context *h = gj_h;
+    int mb_x, d, i, e;
+    GjBlk g[25];
+    for (mb_x = 0; mb_x < h->mb_width; mb_x++) {
+        uint8_t *o = gj_bmask_out + 4 * (mb_x + mb_y * h->mb_width);
+        AV_WN32A(o, 0);
+        if (IS_INTRA(h->cur_pic.f.mb_type[mb_x + mb_y * h->mb_stride]))
+            continue;
+        gj_blocks(h, mb_x, mb_y, 0, 3, 0, 3, g, 1, 1);
+        if (mb_x)
+            gj_blocks(h, mb_x - 1, mb_y, 3, 3, 0, 3, g, -3, 1);
+        if (mb_y)
+            gj_blocks(h, mb_x, mb_y - 1, 0, 3, 3, 3, g, 1, -3);
+        for (d = 0; d < 2; d++)
+            for (i = 0; i < 4; i++)
+                for (e = 0; e < 4; e++) {
+                    const int x = d ? i : e, y = d ? e : i;
+                    const GjBlk *b = &g[(y + 1) * 5 + x + 1], *n = d ? b - 5 : b - 1;
+                    if (e == 0 && (d ? mb_y : mb_x) == 0)
+                        continue;
+                    if (gj_check_mv(b->r, (const int16_t (*)[2])b->m, n->r, (const int16_t (*)[2])n->m))
+                        o[d * 2 + (i >> 1)] |= 1 << ((i & 1) * 4 + e);
+                }
+    }
+    return 0;
 }
 
 void ff_h264_gpujob_bmasks(uint8_t *out)
 {
     H264Context *h = gj_h;
-    int mb_x, mb_y, d, i, e;
     if (!h)
         return;
-    for (mb_y = 0; mb_y < h->mb_height; mb_y++)
-        for (mb_x = 0; mb_x < h->mb_width; mb_x++) {
-            uint8_t *o = out + 4 * (mb_x + mb_y * h->mb_width);
-            AV_WN32A(o, 0);
-            if (IS_INTRA(h->cur_pic.f.mb_type[mb_x + mb_y * h->mb_stride]))
-                continue;
-            for (d = 0; d < 2; d++)
-                for (i = 0; i < 4; i++)
-                    for (e = 0; e < 4; e++) {
-                        int x = d ? i : e, y = d ? e : i, r[2], rn[2];
-                        int16_t m[2][2], mn[2][2];
-                        if (e == 0 && (d ? mb_y : mb_x) == 0)
-                            continue;
-                        gj_block(h, mb_x, mb_y, x, y, r, m);
-                        if (e)
-                            gj_block(h, mb_x, mb_y, d ? x : x - 1, d ? y - 1 : y, rn, mn);
-                        else if (d)
-                            gj_block(h, mb_x, mb_y - 1, x, 3, rn, mn);
-                        else
-                            gj_block(h, mb_x - 1, mb_y, 3, y, rn, mn);
-                        if (gj_check_mv(r, (const int16_t (*)[2])m, rn, (const int16_t (*)[2])mn))
-                            o[d * 2 + (i >> 1)] |= 1 << ((i & 1) * 4 + e);
-                    }
-        }
+    gj_bmask_out = out;
+    h->avctx->execute2(h->avctx, gj_bmask_row, NULL, NULL, h->mb_height);
 }
 
 static uint32_t gj_fnv(uint32_t x, const void *p, int n)

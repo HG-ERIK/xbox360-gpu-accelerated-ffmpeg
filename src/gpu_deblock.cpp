@@ -177,12 +177,17 @@ IDirect3DVertexShader9 *g_inVs[IN_SHADERS];
 int gpu_deblock_test;
 namespace {
 int g_rec;
-/* CPU-written GPU inputs (records, MC and intra job lists: g_rec .. g_plane) exist twice: picture N+1 is parsed
+/* CPU-written GPU inputs (records, MC and intra job lists: g_rec .. g_inEnd) exist twice: picture N+1 is parsed
  * into one set while the GPU still reads picture N's from the other (gpu_deblock_begin_picture). */
 int g_rec0, g_refs0, g_bmask0, g_mcl0, g_mcc0, g_inj0, g_recOff[2], g_bufSet;
 DWORD g_setFence[2];
 float g_tables[104][4];
 GPU_MEMEXPORT_STREAM_CONSTANT g_sc;
+/* The plane sets live in their own memory (g_pmem; offsets g_set, g_plane... count from it): an export reaches 32 MB,
+ * so each set has its own export stream (the copy from the tiles to the planes writes there). */
+BYTE *g_pmem;
+GPU_MEMEXPORT_STREAM_CONSTANT g_scSet[MAXSETS];
+int g_inEnd;                        /* end of the CPU-written inputs in g_mem (the second input set follows) */
 LARGE_INTEGER g_freq;
 int g_done;                         /* ff_h264_deblock_frames already deblocked */
 
@@ -301,12 +306,12 @@ void CopyIn(uint8_t *const planes[3], const int linesize[3])
 
 void CopyOut(uint8_t *const planes[3], const int linesize[3])
 {
-    Invalidate(g_mem + g_plane * 4, (g_planeV + g_planeC - g_plane) * 4);
+    Invalidate(g_pmem + g_plane * 4, (g_planeV + g_planeC - g_plane) * 4);
     for (int y = 0; y < g_h; y++)
-        memcpy(planes[0] + y * linesize[0], g_mem + (g_plane + y * g_pitchY) * 4, g_w);
+        memcpy(planes[0] + y * linesize[0], g_pmem + (g_plane + y * g_pitchY) * 4, g_w);
     for (int y = 0; y < g_h / 2; y++) {
-        memcpy(planes[1] + y * linesize[1], g_mem + (g_planeU + y * g_pitchC) * 4, g_w / 2);
-        memcpy(planes[2] + y * linesize[2], g_mem + (g_planeV + y * g_pitchC) * 4, g_w / 2);
+        memcpy(planes[1] + y * linesize[1], g_pmem + (g_planeU + y * g_pitchC) * 4, g_w / 2);
+        memcpy(planes[2] + y * linesize[2], g_pmem + (g_planeV + y * g_pitchC) * 4, g_w / 2);
     }
 }
 
@@ -321,12 +326,17 @@ void Constants(D3DDevice *d, float w0, float w1, float w2, float w3, float pitch
 void CopyRows(D3DDevice *d, bool toTiles, int y0, int rows)
 {
     float first = (float)(y0 * g_mbw * 4);
-    Constants(d, first, (float)(toTiles ? g_planeIn : g_plane), (float)g_lumaBase, 0, (float)g_pitchY);
+    if (!toTiles)
+        d->SetVertexShaderConstantF(0, g_scSet[g_cur].c, 1);
+    Constants(d, first, (float)(toTiles ? g_planeIn : 0), (float)g_lumaBase, 0, (float)g_pitchY);
     d->SetVertexShader(g_vs[toTiles ? 6 : 7]);
     d->DrawPrimitive(D3DPT_POINTLIST, 0, rows * g_mbw * 4);
-    Constants(d, first, (float)(toTiles ? g_planeInU : g_planeU), (float)g_chromaBase, (float)g_planeC, (float)g_pitchC);
+    Constants(d, first, (float)(toTiles ? g_planeInU : g_planeU - g_plane), (float)g_chromaBase, (float)g_planeC,
+              (float)g_pitchC);
     d->SetVertexShader(g_vs[toTiles ? 8 : 9]);
     d->DrawPrimitive(D3DPT_POINTLIST, 0, rows * g_mbw * 4);
+    if (!toTiles)
+        d->SetVertexShaderConstantF(0, g_sc.c, 1);
 }
 
 void Copy(D3DDevice *d, bool toTiles, int y0 = 0)
@@ -899,6 +909,7 @@ void Release()
     if (g_ps) { g_ps->Release(); g_ps = NULL; }
     if (g_decl) { g_decl->Release(); g_decl = NULL; }
     if (g_mem) { XPhysicalFree(g_mem); g_mem = NULL; }
+    if (g_pmem) { XPhysicalFree(g_pmem); g_pmem = NULL; }
     free(g_lj); free(g_cj); free(g_count); free(g_touched);
     g_lj = g_cj = NULL;
     g_touched = NULL;
@@ -1096,7 +1107,7 @@ bool gpu_deblock_planes(uint8_t *planes[3], int pitch[3], void *tex[3])
         return false;
     int y = g_set[g_last], at[3] = { y, y + (g_planeU - g_plane), y + (g_planeV - g_plane) };
     for (int k = 0; k < 3; k++) {
-        planes[k] = g_mem + at[k] * 4;
+        planes[k] = g_pmem + at[k] * 4;
         pitch[k] = (k ? g_pitchC : g_pitchY) * 4;
         tex[k] = &g_setTex[g_last][k];
     }
@@ -1289,7 +1300,7 @@ void gpu_deblock_wait(void)
 void gpu_deblock_invalidate_planes(void)
 {
     if (g_mem && g_last >= 0)
-        Invalidate(g_mem + g_set[g_last] * 4, g_setSize * 4);
+        Invalidate(g_pmem + g_set[g_last] * 4, g_setSize * 4);
 }
 
 bool gpu_deblock_open(int width, int height, bool gpu_edges)
@@ -1320,23 +1331,23 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_bmask = g_refs + g_mbs;
     g_mcl = (g_bmask + g_mbs + 7) & ~7;
     g_mcc = g_mcl + g_mbs * 16 * 4;
-    g_pitchY = g_w / 4;
+    g_pitchY = ((g_w + 255) & ~255) / 4;      /* linear textures: rows on 256 bytes */
     g_pitchC = ((g_w / 2 + 255) & ~255) / 4;
     g_planeC = (g_pitchC * g_h / 2 + 1023) & ~1023;
     g_inj = g_mcc + g_mbs * 4 * 8;
-    g_plane = (g_inj + g_mbs * 18 * 4 + 1023) & ~1023;
+    g_inEnd = (g_inj + g_mbs * 18 * 4 + 1023) & ~1023;
+    g_plane = 0;
     g_planeU = g_plane + ((g_pitchY * g_h + 1023) & ~1023);
     g_planeV = g_planeU + g_planeC;
     g_setSize = g_planeV + g_planeC - g_plane;
     /* as many sets as fit in 32 MB (the exports reach no further), at least 3: the layout below takes about
      * 2 * (g_plane - g_rec) + (sets + 1) * g_setSize elements after g_rec */
-    g_nsets = (8 * 1024 * 1024 - 4096 - g_rec - 2 * (g_plane - g_rec)) / g_setSize - 1;
-    g_nsets = g_nsets > MAXSETS ? MAXSETS : g_nsets < 3 ? 3 : g_nsets;
+    g_nsets = MAXSETS;
     for (int k = 0; k < g_nsets; k++)
         g_set[k] = g_plane + k * g_setSize;
     g_cur = 0;
     g_last = g_prev = -1;
-    g_planeIn = g_plane + g_nsets * g_setSize;
+    g_planeIn = g_inEnd;                    /* deblocking only (not parse-only): the decoded picture's copy */
     g_planeInU = g_planeIn + (g_planeU - g_plane);
     g_planeInV = g_planeInU + g_planeC;
     g_rec0 = g_rec; g_refs0 = g_refs; g_bmask0 = g_bmask; g_mcl0 = g_mcl; g_mcc0 = g_mcc; g_inj0 = g_inj;
@@ -1345,8 +1356,18 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_recOff[1] = extra - g_rec;
     g_bufSet = 0;
     g_setFence[0] = g_setFence[1] = 0;
-    g_size = (DWORD)(extra + g_plane - g_rec) * 4 + 4096;
+    g_size = (DWORD)(extra + g_inEnd - g_rec) * 4 + 4096;
     g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 4096, PAGE_READWRITE);
+    g_pmem = (BYTE *)XPhysicalAlloc((DWORD)g_nsets * g_setSize * 4, MAXULONG_PTR, 4096, PAGE_READWRITE);
+    if (!g_mem || !g_pmem || g_size > 32 * 1024 * 1024) {
+        Release();
+        return false;
+    }
+    memset(g_pmem, 0, (DWORD)g_nsets * g_setSize * 4);
+    Flush(g_pmem, (DWORD)g_nsets * g_setSize * 4);
+    for (int k = 0; k < g_nsets; k++)
+        GPU_SET_MEMEXPORT_STREAM_CONSTANT(&g_scSet[k], g_pmem + g_set[k] * 4, g_setSize - 1, SURFACESWAP_LOW_RED,
+                                          GPUSURFACENUMBER_UINTEGER, GPUCOLORFORMAT_8_8_8_8, GPUENDIAN128_8IN32);
     g_lj = (Job *)calloc(2 * g_mbs * 4, sizeof(Job));
     g_cj = (Job *)calloc(2 * g_mbs * 4, sizeof(Job));
     g_count = (int *)calloc(3 * g_steps, sizeof(int));
@@ -1448,7 +1469,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
         IDirect3DTexture9 *t = &g_setTex[set][k];
         XGSetTextureHeader(k ? g_w / 2 : g_w, k ? g_h / 2 : g_h, 1, 0, D3DFMT_LIN_L8, 0, 0, XGHEADER_CONTIGUOUS_MIP_OFFSET, 0,
                            t, NULL, NULL);
-        XGOffsetResourceAddress(t, g_mem + at * 4);
+        XGOffsetResourceAddress(t, g_pmem + at * 4);
         XGTEXTURE_DESC desc;
         XGGetTextureDesc(t, 0, &desc);
         ok = desc.RowPitch == (UINT)(k ? g_pitchC : g_pitchY) * 4 && ok;
