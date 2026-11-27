@@ -28,7 +28,7 @@ software decoder. Streams with features the GPU path does not handle yet go to p
 | CAVLC (Baseline, Main and High profile) | supported |
 | Interlaced, MBAFF, PAFF | not yet (software fallback) |
 | Standard FFmpeg hwaccel interface (`get_format`) | not yet |
-| 1080p | not yet tested |
+| 1920x1080 | supported, tested |
 | HEVC | research |
 
 ## Speed
@@ -50,6 +50,17 @@ time. Overlapped, the CPU parse sets the speed: about 84 pictures per second on 
 Measured with `bench/bench.xex`, three runs per row (game clip: 300 pictures, x264 High profile, 8 slices; synthetic
 clip: 600 pictures from `bench/make_clip.ps1`). Every GPU picture was compared with FFmpeg's software output:
 0 mismatches.
+
+1920x1080, x264 High profile, 8 slices, 300 pictures, average milliseconds per picture:
+
+| Decoder | B pictures, 15 Mbit/s | B pictures, 25 Mbit/s | P only, 25 Mbit/s |
+|---|---|---|---|
+| FFmpeg, software, deblocking on | 111.2 | 109.7 | 88.9 |
+| FFmpeg, fast mode, no deblocking (not bit-exact) | 38.7 | 36.0 | 26.9 |
+| x360hw, CPU and GPU overlapped (time per picture) | 30.7 | 29.2 | 20.9 |
+
+1080p30 decodes in real time; 1080p60 does not yet (the CPU parse is the limit). B clips: 4 references, 3 B
+pictures, b-pyramid, weighted prediction. 0 mismatches.
 
 ## Build
 
