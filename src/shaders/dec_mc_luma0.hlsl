@@ -3,6 +3,7 @@ float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
 float4 D : register( c4 );
+float4 WT : register( c5 );
 sampler2D Ref : register( s0 );
 float P( float x, float y )
 {
@@ -35,6 +36,10 @@ void main( int index : INDEX )
   float x = xi, y = yi, hx = fx == 3 ? 1 : 0, hy = fy == 3 ? 1 : 0;
   float4 px0, px1, px2, px3;
   px0 = Row4( x, y ); px1 = Row4( x, y + 1 ); px2 = Row4( x, y + 2 ); px3 = Row4( x, y + 3 );
+  px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px3 = clamp( floor( ( px3 * WT.x + WT.y ) / WT.z ), 0, 255 );
   float mb = jq.z;
   float rb = W.y + mb * 96 + blk * 4;
   float ri0 = rb + 0;

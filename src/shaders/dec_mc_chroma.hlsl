@@ -3,6 +3,7 @@ float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
 float4 D : register( c4 );
+float4 WT : register( c5 );
 sampler2D Ref : register( s0 );
 float P( float x, float y )
 {
@@ -30,6 +31,10 @@ void main( int index : INDEX )
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
   float mb = jc.z, quad = B( jc.w, 1 ) + 2 * B( jc.w, 2 ), has = D.z < 0.5 ? B( jc.w, 64 ) : B( jc.w, 128 );
   float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;
+  px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px3 = clamp( floor( ( px3 * WT.x + WT.y ) / WT.z ), 0, 255 );
   float ri0 = rb + 0;
   float4 cv0;
   asm { vfetch cv0, ri0, normal0 };

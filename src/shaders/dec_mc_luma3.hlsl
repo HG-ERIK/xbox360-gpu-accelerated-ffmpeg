@@ -3,6 +3,7 @@ float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
 float4 D : register( c4 );
+float4 WT : register( c5 );
 sampler2D Ref : register( s0 );
 float P( float x, float y )
 {
@@ -39,6 +40,10 @@ void main( int index : INDEX )
   px0 = J( B0, B1, B2, B3, B4, B5 ); px1 = J( B1, B2, B3, B4, B5, B6 ); px2 = J( B2, B3, B4, B5, B6, B7 ); px3 = J( B3, B4, B5, B6, B7, B8 );
   if( fy == 1 ) { px0 = Avg4( Half( B2 ), px0 ); px1 = Avg4( Half( B3 ), px1 ); px2 = Avg4( Half( B4 ), px2 ); px3 = Avg4( Half( B5 ), px3 ); }
   if( fy == 3 ) { px0 = Avg4( Half( B3 ), px0 ); px1 = Avg4( Half( B4 ), px1 ); px2 = Avg4( Half( B5 ), px2 ); px3 = Avg4( Half( B6 ), px3 ); }
+  px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  px3 = clamp( floor( ( px3 * WT.x + WT.y ) / WT.z ), 0, 255 );
   float mb = jq.z;
   float rb = W.y + mb * 96 + blk * 4;
   float ri0 = rb + 0;

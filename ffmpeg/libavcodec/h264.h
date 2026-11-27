@@ -1045,6 +1045,16 @@ extern unsigned ff_h264_gpujob_keep;
 extern int ff_h264_gpujob_cur_set;
 /* 4 bytes per macroblock: the plane set of each 8x8 quadrant's reference (raster order); 255 intra. */
 extern uint8_t *ff_h264_gpujob_refs;
+/* 4 bytes per macroblock: the list 0 reference index of each 8x8 quadrant (CPU only). */
+extern uint8_t *ff_h264_gpujob_refidx;
+/* Per slice (index slice_num & 255): the plane set and the explicit weights of every reference (GPU decoder). */
+typedef struct GpuSliceRefs {
+    int8_t  set[2][32];
+    int16_t lw[2][32][2];               /* luma weight, offset */
+    int16_t cw[2][32][2][2];            /* chroma [plane] weight, offset */
+    uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
+} GpuSliceRefs;
+extern GpuSliceRefs ff_h264_gpujob_slices[256];
 /* If set: called by the slice thread when a slice is parsed (context, first macroblock, macroblocks). */
 extern void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
 /* Macroblocks parsed into GPU jobs (parse-only mode), summed after each slice dispatch; the caller zeroes it before

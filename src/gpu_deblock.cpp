@@ -87,6 +87,15 @@ extern int ff_h264_gpujob_sets;
 extern unsigned ff_h264_gpujob_keep;
 extern int ff_h264_gpujob_cur_set;
 extern uint8_t *ff_h264_gpujob_refs;
+extern uint8_t *ff_h264_gpujob_refidx;
+/* Per slice (index slice_num & 255): the plane set and the explicit weights of every reference (GPU decoder). */
+typedef struct GpuSliceRefs {
+    int8_t  set[2][32];
+    int16_t lw[2][32][2];               /* luma weight, offset */
+    int16_t cw[2][32][2][2];            /* chroma [plane] weight, offset */
+    uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
+} GpuSliceRefs;
+extern GpuSliceRefs ff_h264_gpujob_slices[256];
 }
 
 namespace {
@@ -116,7 +125,9 @@ bool g_gpuEdges;
  * picture (L8 textures), the residual of the GPU IDCT added, and written into the tiles over the copied-in pixels. */
 int g_mcl, g_mcc;                   /* job lists: luma 4x4 (16 bytes, by fraction class), chroma quadrants (32 bytes) */
 const int MAXSETS = 16;              /* output plane sets */
-const int MCK = MAXSETS * 6 + 1;    /* MC job groups: reference set * 6 + fraction class; [MCK - 1] all */
+const int MAXREF = 32;
+const int MCK = MAXREF * 6 + 1;     /* MC job groups: list 0 reference index * 6 + fraction class; [MCK - 1] all */
+BYTE *g_refIdx;                     /* [macroblock][quadrant]: list 0 reference index (FFmpeg, CPU only) */
 int g_mcCount[MCK], g_mcFirst[MCK];
 int g_refs;                         /* 4 bytes per macroblock after the records: each quadrant's reference set */
 const void *g_resMem;
@@ -416,6 +427,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
 {
     const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
     const BYTE *refs = g_mem + g_refs * 4;
+    const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
     static BYTE key[8160 * 4];
     int nbad = 0;
     memset(cnt, 0, MCK * sizeof(int));
@@ -424,9 +436,12 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
         if (rec[mb].intra)
             continue;
         for (int q = 0; q < 4; q++) {
-            int set = g_full ? refs[mb * 4 + q] : 0;
-            if (set >= g_nsets) { nbad++; set = 0; }
-            int k = set * 6 + McClass(rec[mb].mv[(q >> 1) * 8 + (q & 1) * 2]);
+            int ri = tab ? g_refIdx[mb * 4 + q] : 0;
+            if (tab && (ri >= MAXREF || refs[mb * 4 + q] >= g_nsets || tab->set[0][ri] != refs[mb * 4 + q])) {
+                nbad++;
+                ri = 0;
+            }
+            int k = ri * 6 + McClass(rec[mb].mv[(q >> 1) * 8 + (q & 1) * 2]);
             key[mb * 4 + q] = (BYTE)k;
             cnt[k]++;
         }
@@ -488,21 +503,33 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
         d->SetStreamSource(0, &g_vb, 0, 8);
         d->SetStreamSource(1, &g_resVb, 0, 16);
     }
-    /* per reference set: its own job groups (parse-only mode); else everything from the previous picture */
-    for (int set = 0; set < (g_full ? g_nsets : 1); set++) {
+    /* per list 0 reference index of the slice (parse-only mode: its plane set and weights); else everything from
+     * the previous picture, unweighted */
+    const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[((const Rec *)(g_mem + g_rec * 4))[base / 4].slice & 255]
+                                     : NULL;
+    for (int ri = 0; ri < (tab ? MAXREF : 1); ri++) {
         int jobs = 0;
         for (int c = 0; c < 6; c++)
-            jobs += cnt[set * 6 + c];
+            jobs += cnt[ri * 6 + c];
         if (!jobs)
             continue;
-        IDirect3DTexture9 *ref = g_setTex[g_full ? set : (g_last < 0 ? g_cur : g_last)];
+        int set = tab ? tab->set[0][ri] : (g_last < 0 ? g_cur : g_last);
+        IDirect3DTexture9 *ref = g_setTex[set];
+        float wl[4] = { 1, 0, 1, 0 };
+        if (tab && tab->weight) {           /* FFmpeg's weight_h264_pixels: (p * w + o << d + round) >> d */
+            int dn = tab->ldenom;
+            wl[0] = tab->lw[0][ri][0];
+            wl[1] = (float)((tab->lw[0][ri][1] << dn) + (dn ? 1 << (dn - 1) : 0));
+            wl[2] = (float)(1 << dn);
+        }
+        d->SetVertexShaderConstantF(5, wl, 1);
         float r[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)(g_w - 1), (float)(g_h - 1) };
         float dm[4] = { 1.0f / (float)g_w, 1.0f / (float)g_h, 0, 0 };
         d->SetVertexShaderConstantF(3, r, 1);
         d->SetVertexShaderConstantF(4, dm, 1);
         d->SetTexture(s, &ref[0]);
         for (int c = 0; c < 6; c++) {
-            int k = set * 6 + c;
+            int k = ri * 6 + c;
             if (!cnt[k])
                 continue;
             float w[4] = { (float)(g_mcl / 2 + base + fst[k]), 0, (float)g_lumaBase, 0 };
@@ -514,10 +541,18 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
         d->SetVertexShaderConstantF(3, rc, 1);
         d->SetVertexShader(g_mcVs[6]);
         for (int p = 0; p < 2; p++) {
-            float w[4] = { (float)(g_mcl / 2 + base + fst[set * 6]), 0, (float)(g_chromaBase + p * g_cplane), 0 };
+            float w[4] = { (float)(g_mcl / 2 + base + fst[ri * 6]), 0, (float)(g_chromaBase + p * g_cplane), 0 };
             float dc[4] = { 2.0f / (float)g_w, 2.0f / (float)g_h, (float)p, 0 };
+            float wc[4] = { 1, 0, 1, 0 };
+            if (tab && tab->wchroma) {
+                int dn = tab->cdenom;
+                wc[0] = tab->cw[0][ri][p][0];
+                wc[1] = (float)((tab->cw[0][ri][p][1] << dn) + (dn ? 1 << (dn - 1) : 0));
+                wc[2] = (float)(1 << dn);
+            }
             d->SetVertexShaderConstantF(1, w, 1);
             d->SetVertexShaderConstantF(4, dc, 1);
+            d->SetVertexShaderConstantF(5, wc, 1);
             d->SetTexture(s, &ref[1 + p]);
             d->DrawPrimitive(D3DPT_POINTLIST, 0, jobs);
         }
@@ -760,7 +795,10 @@ void Release()
     g_full = false;
     ff_h264_gpujob_mbs = NULL;
     ff_h264_gpujob_refs = NULL;
+    ff_h264_gpujob_refidx = NULL;
     ff_h264_gpujob_sets = 0;
+    free(g_refIdx);
+    g_refIdx = NULL;
     if (g_ps) { g_ps->Release(); g_ps = NULL; }
     if (g_decl) { g_decl->Release(); g_decl = NULL; }
     if (g_mem) { XPhysicalFree(g_mem); g_mem = NULL; }
@@ -1137,6 +1175,7 @@ void gpu_deblock_begin_picture(void)
     if (g_full) {
         ff_h264_gpujob_sets = g_nsets;
         ff_h264_gpujob_refs = g_mem + g_refs * 4;
+        ff_h264_gpujob_refidx = g_refIdx;
         ff_h264_gpujob_keep = (g_last >= 0 ? 1u << g_last : 0) | (g_prev >= 0 ? 1u << g_prev : 0);
     }
 }
@@ -1214,7 +1253,8 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_cell = (int *)malloc((g_mbs * 16 + g_mbs) * sizeof(int));
     g_inCount = (int *)malloc((g_mbs * 6 + 2) * IN_SHADERS * sizeof(int));
     g_inTmp = (InJob *)malloc(g_mbs * 18 * sizeof(InJob));
-    if (!g_mem || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
+    g_refIdx = (BYTE *)calloc(g_mbs, 4);
+    if (!g_refIdx || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
         Release();
         return false;
     }

@@ -105,13 +105,15 @@ def idct8():
 # Prediction + residual, clipped, goes straight into the deblocking's wave tiles (8_8_8_8 integer stream, an element
 # holds 4 pixels of a row in reverse order).
 # Constants: c0 export stream (tiles), c1 W = (first job element, residual base element, tile base, -), c2 (0, 1, 0, 0),
-# c3 R = (macroblocks per row, 1 / that, last x, last y of the plane), c4 D = (1 / texture width, 1 / height, plane, -).
+# c3 R = (macroblocks per row, 1 / that, last x, last y of the plane), c4 D = (1 / texture width, 1 / height, plane, -),
+# c5 WT = explicit weighted prediction (weight, offset << denominator + rounding, 2^denominator, -); (1, 0, 1) = off.
 # Residual stream: FLOAT4 (normal0), element mb * 96 + block * 4 + x holds rows 0-3 of column x (gpu_idct).
 MC_HEAD = """float4 ExportBase : register( c0 );
 float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
 float4 D : register( c4 );
+float4 WT : register( c5 );
 sampler2D Ref : register( s0 );
 float P( float x, float y )
 {
@@ -174,6 +176,11 @@ LUMA_BODY = [
 ]
 
 
+def weight():
+    """FFmpeg's weight_h264_pixels on px0..px3: clip((p * w + offset) >> denominator)."""
+    return "".join("  px%d = clamp( floor( ( px%d * WT.x + WT.y ) / WT.z ), 0, 255 );\n" % (r, r) for r in range(4))
+
+
 def add_residual(base, has):
     """px0..px3 (rows) += residual columns cv0..c3 at element `base`, masked by `has`; clipped."""
     s = "".join("  float ri%d = %s + %d;\n  float4 cv%d;\n  asm { vfetch cv%d, ri%d, normal0 };\n" % (k, base, k, k, k, k)
@@ -202,7 +209,7 @@ def mc_luma(c):
     s += ("  float xi = floor( qx / 4 ), yi = floor( qy / 4 ), fx = qx - 4 * xi, fy = qy - 4 * yi;\n"
           "  float x = xi, y = yi, hx = fx == 3 ? 1 : 0, hy = fy == 3 ? 1 : 0;\n"
           "  float4 px0, px1, px2, px3;\n")
-    s += LUMA_BODY[c]
+    s += LUMA_BODY[c] + weight()
     s += ("  float mb = jq.z;\n"
           "  float rb = W.y + mb * 96 + blk * 4;\n")
     s += add_residual("rb", "has")
@@ -236,7 +243,7 @@ void main( int index : INDEX )
   float mb = jc.z, quad = B( jc.w, 1 ) + 2 * B( jc.w, 2 ), has = D.z < 0.5 ? B( jc.w, 64 ) : B( jc.w, 128 );
   float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;
 """
-    s += add_residual("rb", "has")
+    s += weight() + add_residual("rb", "has")
     s += ("  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
           "  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;\n")
     return s + export_rows("dest") + "}\n"
@@ -247,7 +254,7 @@ void main( int index : INDEX )
 # Job (16 bytes, SHORT4 position0). Constants: c1 W = (first job, -, luma tile base, chroma tile base), c3 R =
 # (macroblocks per row, 1 / that, chroma plane offset in the tiles, -). Modes are FFmpeg's (after its corrections
 # for missing neighbours), so a missing neighbour is never read except where the FFmpeg code itself selects.
-FFSRC = os.path.join(ROOT, "deps", "XBMC-360", "libraries", "ffmpeg", "libavcodec", "h264pred_template.c")
+FFSRC = os.path.join(ROOT, "ffmpeg", "libavcodec", "h264pred_template.c")
 IN_HEAD = """float4 ExportBase : register( c0 );
 float4 W : register( c1 );
 float4 K01 : register( c2 );

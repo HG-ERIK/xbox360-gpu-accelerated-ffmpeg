@@ -4395,6 +4395,8 @@ int ff_h264_gpujob_sets;
 unsigned ff_h264_gpujob_keep;
 int ff_h264_gpujob_cur_set;
 uint8_t *ff_h264_gpujob_refs;
+uint8_t *ff_h264_gpujob_refidx;
+GpuSliceRefs ff_h264_gpujob_slices[256];
 long ff_h264_gpujob_count;
 volatile long ff_h264_gpujob_bad;
 void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
@@ -4545,6 +4547,8 @@ static void gpujob_fill(H264Context *h)
             uint8_t *r = ff_h264_gpujob_refs + 4 * (h->mb_x + h->mb_y * h->mb_width);
             for (i = 0; i < 4; i++)
                 r[i] = ri[i] >= 0 && ri[i] < h->ref_count[0] ? (uint8_t)h->ref_list[0][ri[i]].gpu_set : 255;
+            if (ff_h264_gpujob_refidx)
+                memcpy(ff_h264_gpujob_refidx + 4 * (h->mb_x + h->mb_y * h->mb_width), ri, 4);
         } else if (*(const uint32_t *)&h->cur_pic.f.ref_index[0][4 * mb_xy])
             ff_h264_gpujob_bad |= GJ_REF_IDX;
         for (i = 0; i < 4; i++)
@@ -4742,7 +4746,7 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
         long bad = 0;
         if (h->slice_type_nos == AV_PICTURE_TYPE_B)
             bad |= GJ_B_SLICE;
-        if (h->use_weight || h->use_weight_chroma)
+        if ((h->use_weight || h->use_weight_chroma) && (!ff_h264_gpujob_sets || h->slice_type_nos != AV_PICTURE_TYPE_P))
             bad |= GJ_WEIGHTED;
         if (FIELD_OR_MBAFF_PICTURE)
             bad |= GJ_FIELD;
@@ -4750,8 +4754,24 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
             bad |= GJ_FORMAT;
         if (!h->pps.cabac)
             bad |= GJ_CAVLC;
-        if (ff_h264_gpujob_sets) {      /* every reference must be in a plane set */
-            int k;
+        if (ff_h264_gpujob_sets) {      /* every reference must be in a plane set; its weights for the MC */
+            GpuSliceRefs *t = &ff_h264_gpujob_slices[h->slice_num & 255];
+            int k, l, c;
+            memset(t->set, -1, sizeof(t->set));
+            t->ldenom  = h->luma_log2_weight_denom;
+            t->cdenom  = h->chroma_log2_weight_denom;
+            t->weight  = h->use_weight;
+            t->wchroma = h->use_weight_chroma;
+            for (l = 0; l < 2; l++)
+                for (k = 0; k < FFMIN(h->ref_count[l], 32); k++) {
+                    t->set[l][k] = h->ref_list[l][k].gpu_set;
+                    t->lw[l][k][0] = h->luma_weight[k][l][0];
+                    t->lw[l][k][1] = h->luma_weight[k][l][1];
+                    for (c = 0; c < 2; c++) {
+                        t->cw[l][k][c][0] = h->chroma_weight[k][l][c][0];
+                        t->cw[l][k][c][1] = h->chroma_weight[k][l][c][1];
+                    }
+                }
             if (h->slice_type_nos == AV_PICTURE_TYPE_P)
                 for (k = 0; k < h->ref_count[0]; k++)
                     if (!h->ref_list[0][k].f.data[0] || h->ref_list[0][k].gpu_set < 0 ||
