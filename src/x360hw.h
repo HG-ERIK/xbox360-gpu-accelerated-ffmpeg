@@ -37,7 +37,8 @@ typedef struct X360HwPicture {
 extern "C" {
 #endif
 
-/* Gives the library the device. Call once, on the thread that owns it; that thread's ownership is released. */
+/* Gives the library the device and sets up FFmpeg's threads. Call once, before opening any FFmpeg decoder (also a
+ * software one), on the thread that owns the device; that thread's ownership is released. */
 void x360hw_init(D3DDevice *device);
 D3DDevice *x360hw_lock(void);
 void x360hw_unlock(void);

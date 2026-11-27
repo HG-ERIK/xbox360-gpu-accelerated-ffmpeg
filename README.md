@@ -20,7 +20,7 @@ software decoder. Streams with features the GPU path does not handle yet go to p
 | 8x8 transform | supported |
 | Deblocking filter | supported |
 | Multiple slices per picture | supported |
-| Up to 1280x720 tested | supported |
+| 1280x720 | supported, tested |
 | B pictures | not yet (software fallback) |
 | Multiple reference pictures | not yet (software fallback) |
 | Weighted prediction | not yet (software fallback) |
@@ -32,16 +32,23 @@ software decoder. Streams with features the GPU path does not handle yet go to p
 
 ## Speed
 
-Xbox 360, 1280x720, x264 clip at 15 Mbit/s, four slice threads, milliseconds per picture.
+Xbox 360, 1280x720 at 60 frames per second, four slice threads, average milliseconds per picture.
 
-| Decoder | CPU | GPU | Per picture |
-|---|---|---|---|
-| FFmpeg, software, deblocking on | _TBD_ | - | _TBD_ |
-| FFmpeg, fast mode, no deblocking (not bit-exact) | _TBD_ | - | _TBD_ |
-| x360hw, parse then wait for the GPU | _TBD_ | _TBD_ | _TBD_ |
-| x360hw, CPU and GPU overlapped | _TBD_ | - | _TBD_ |
+| Decoder | Game clip, 21 Mbit/s | Synthetic clip, 15 Mbit/s |
+|---|---|---|
+| FFmpeg, software, deblocking on | 45.9 | 29.0 |
+| FFmpeg, fast mode, no deblocking (not bit-exact) | 16.9 | 13.7 |
+| x360hw, CPU parse | 11.9 | 9.4 |
+| x360hw, GPU finishing after the parse | 5.5 | 4.8 |
+| x360hw, parse to finished picture | 17.4 | 14.2 |
+| x360hw, CPU and GPU overlapped (time per picture) | 11.9 | 9.4 |
 
-Measured with `bench/bench.xex`. Every GPU picture was compared with FFmpeg's software output: _TBD_ mismatches.
+The GPU starts on each slice while the CPU is still parsing the next ones, so most GPU work is hidden in the parse
+time. Overlapped, the CPU parse sets the speed: about 84 pictures per second on the game clip.
+
+Measured with `bench/bench.xex`, three runs per row (game clip: 300 pictures, x264 High profile, 8 slices; synthetic
+clip: 600 pictures from `bench/make_clip.ps1`). Every GPU picture was compared with FFmpeg's software output:
+0 mismatches.
 
 ## Build
 

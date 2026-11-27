@@ -11,6 +11,9 @@ extern int ff_h264_gpujob_mode;
 extern int ff_h264_slice_contexts;
 extern volatile long ff_h264_gpujob_bad;
 void ff_h264_gpujob_reset(void);
+/* XBMC-360's pthreads (FFmpeg's slice threads) */
+int ptw32_processInitialize(void);
+extern LONG (WINAPI *ptw32_interlocked_compare_exchange)(LONG *, LONG, LONG);
 }
 
 #define GJ_UNSUPPORTED  255     /* h264.h */
@@ -34,8 +37,16 @@ void gfx_end(void)
     LeaveCriticalSection(&g_lock);
 }
 
+static LONG WINAPI compare_exchange(LONG *target, LONG value, LONG comparand)
+{
+    return InterlockedCompareExchange(target, value, comparand);
+}
+
 void x360hw_init(D3DDevice *device)
 {
+    /* pthreads' own fallback for this is x86 code: install the Xenon atomic before any thread starts */
+    ptw32_interlocked_compare_exchange = compare_exchange;
+    ptw32_processInitialize();
     g_dev = device;
     InitializeCriticalSection(&g_lock);
     device->ReleaseThreadOwnership();

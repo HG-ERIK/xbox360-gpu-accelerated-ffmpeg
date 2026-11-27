@@ -122,7 +122,10 @@ void __cdecl main()
     app_log_file = fopen("game:\\bench.txt", "w");
     if (!app_init_display()) { app_log("no display\n"); return; }
     app_cpu_dsp();
-    if (!app_load_clip("game:\\clip.h264", &clip) || !app_probe_size(&clip)) {
+    app_log("loading clip\n");
+    bool loaded = app_load_clip("game:\\clip.h264", &clip);
+    app_log("loaded %d access units, probing\n", clip.count);
+    if (!loaded || !app_probe_size(&clip)) {
         app_log("could not read game:\\clip.h264\n");
         return;
     }
