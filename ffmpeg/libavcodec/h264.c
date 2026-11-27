@@ -1804,6 +1804,24 @@ int ff_h264_frame_start(H264Context *h)
        !(h->avctx->codec->capabilities & CODEC_CAP_HWACCEL_VDPAU))
         avpriv_color_frame(&pic->f, c);
 
+    if (ff_h264_gpujob_sets) {          /* GPU decoder: a plane set no reference picture (or the display) uses */
+        unsigned used = ff_h264_gpujob_keep;
+        int k;
+        for (k = 0; k < h->short_ref_count; k++)
+            if (h->short_ref[k] && h->short_ref[k]->gpu_set >= 0)
+                used |= 1u << h->short_ref[k]->gpu_set;
+        for (k = 0; k < 16; k++)
+            if (h->long_ref[k] && h->long_ref[k]->gpu_set >= 0)
+                used |= 1u << h->long_ref[k]->gpu_set;
+        for (k = 0; k < ff_h264_gpujob_sets && (used >> k & 1); k++)
+            ;
+        if (k == ff_h264_gpujob_sets) {
+            ff_h264_gpujob_bad |= GJ_REF_NOT_PREV;
+            k = -1;
+        }
+        pic->gpu_set = k;
+        ff_h264_gpujob_cur_set = k < 0 ? 0 : k;
+    }
     h->cur_pic_ptr = pic;
     h->cur_pic     = *h->cur_pic_ptr;
     h->cur_pic.f.extended_data = h->cur_pic.f.data;
@@ -4373,6 +4391,10 @@ static GpuJobMb gj_mb[GJ_MAX_MB];      /* the job: what the GPU passes will read
 static int gj_mbw, gj_mbh, gj_type;
 #define GJ_MB (ff_h264_gpujob_mbs ? ff_h264_gpujob_mbs : gj_mb)
 GpuCoefLists *ff_h264_gpujob_coefs;
+int ff_h264_gpujob_sets;
+unsigned ff_h264_gpujob_keep;
+int ff_h264_gpujob_cur_set;
+uint8_t *ff_h264_gpujob_refs;
 long ff_h264_gpujob_count;
 volatile long ff_h264_gpujob_bad;
 void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
@@ -4518,13 +4540,20 @@ static void gpujob_fill(H264Context *h)
     j->nnz       = nz;
     if (!j->intra) {
         const int b_xy = h->mb2b_xy[mb_xy];
-        if (*(const uint32_t *)&h->cur_pic.f.ref_index[0][4 * mb_xy])   /* the GPU predicts from one picture */
+        if (ff_h264_gpujob_refs) {      /* the plane set of each 8x8 quadrant's reference picture */
+            const int8_t *ri = &h->cur_pic.f.ref_index[0][4 * mb_xy];
+            uint8_t *r = ff_h264_gpujob_refs + 4 * (h->mb_x + h->mb_y * h->mb_width);
+            for (i = 0; i < 4; i++)
+                r[i] = ri[i] >= 0 && ri[i] < h->ref_count[0] ? (uint8_t)h->ref_list[0][ri[i]].gpu_set : 255;
+        } else if (*(const uint32_t *)&h->cur_pic.f.ref_index[0][4 * mb_xy])
             ff_h264_gpujob_bad |= GJ_REF_IDX;
         for (i = 0; i < 4; i++)
             memcpy(j->mv[i * 4], h->cur_pic.f.motion_val[0][b_xy + i * h->b_stride], 16);
     } else {                            /* intra: prediction info in place of the motion vectors */
         uint8_t *q = (uint8_t *)j->mv;
         memset(j->mv, 0, sizeof(j->mv));
+        if (ff_h264_gpujob_refs)
+            *(uint32_t *)(ff_h264_gpujob_refs + 4 * (h->mb_x + h->mb_y * h->mb_width)) = 0xFFFFFFFFu;
         q[0] = IS_INTRA16x16(mb_type) ? 1 : IS_INTRA_PCM(mb_type) ? 4 : IS_8x8DCT(mb_type) ? 2 : 3;
         q[1] = h->intra16x16_pred_mode;
         q[2] = h->chroma_pred_mode;
@@ -4721,11 +4750,20 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
             bad |= GJ_FORMAT;
         if (!h->pps.cabac)
             bad |= GJ_CAVLC;
-        if (!h->nal_ref_idc)
-            bad |= GJ_NONREF;
-        if (h->slice_type_nos == AV_PICTURE_TYPE_P &&
-            (!h->short_ref[0] || h->ref_list[0][0].f.data[0] != h->short_ref[0]->f.data[0]))
-            bad |= GJ_REF_NOT_PREV;
+        if (ff_h264_gpujob_sets) {      /* every reference must be in a plane set */
+            int k;
+            if (h->slice_type_nos == AV_PICTURE_TYPE_P)
+                for (k = 0; k < h->ref_count[0]; k++)
+                    if (!h->ref_list[0][k].f.data[0] || h->ref_list[0][k].gpu_set < 0 ||
+                        h->ref_list[0][k].gpu_set >= ff_h264_gpujob_sets)
+                        bad |= GJ_REF_NOT_PREV;
+        } else {
+            if (!h->nal_ref_idc)
+                bad |= GJ_NONREF;
+            if (h->slice_type_nos == AV_PICTURE_TYPE_P &&
+                (!h->short_ref[0] || h->ref_list[0][0].f.data[0] != h->short_ref[0]->f.data[0]))
+                bad |= GJ_REF_NOT_PREV;
+        }
         if (bad)
             ff_h264_gpujob_bad |= bad;  /* rare; a lost bit only delays the reaction by a picture */
     }

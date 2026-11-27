@@ -1038,6 +1038,13 @@ typedef struct GpuCoefLists {
     int nown4, nown8;
 } GpuCoefLists;
 extern GpuCoefLists *ff_h264_gpujob_coefs;
+/* Plane sets of the GPU decoder (0: one reference, the previous picture). ff_h264_frame_start gives each picture a
+ * set no reference picture and no set in ff_h264_gpujob_keep uses, and writes it to ff_h264_gpujob_cur_set. */
+extern int ff_h264_gpujob_sets;
+extern unsigned ff_h264_gpujob_keep;
+extern int ff_h264_gpujob_cur_set;
+/* 4 bytes per macroblock: the plane set of each 8x8 quadrant's reference (raster order); 255 intra. */
+extern uint8_t *ff_h264_gpujob_refs;
 /* If set: called by the slice thread when a slice is parsed (context, first macroblock, macroblocks). */
 extern void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
 /* Macroblocks parsed into GPU jobs (parse-only mode), summed after each slice dispatch; the caller zeroes it before

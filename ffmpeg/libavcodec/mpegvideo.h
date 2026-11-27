@@ -146,6 +146,7 @@ typedef struct Picture{
     void *owner2;               ///< pointer to the context that allocated this picture
     int needs_realloc;          ///< Picture needs to be reallocated (eg due to a frame size change)
     int period_since_free;      ///< "cycles" since this Picture has been freed
+    int gpu_set;                ///< GPU decoder: the plane set holding this picture (h264.c)
 } Picture;
 
 /**

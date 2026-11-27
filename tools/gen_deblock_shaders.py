@@ -104,7 +104,7 @@ def edges(d):
     """Edge strengths of one direction from the GpuJobMb records (h264.h, 80 bytes = 20 elements), the port of
     ff_h264_gpujob_edges(): one work item per macroblock and pair of 4x4 rows (d 0) or columns (d 1). Writes the
     deblocking jobs straight into their step slots: luma (normal and strong edge 0 in one list) and chroma.
-    Constants: W = (first record, luma, -, chroma job element), R = (macroblocks per row, 1 / that, elements per
+    Constants: W = (first record, luma, reference sets, chroma job element), R = (macroblocks per row, 1 / that, elements per
     step, -), TA / TB the edge tables."""
     s = EDGE_HEAD + ("  float mb = floor( index * 0.5 ), s = index - 2 * mb;\n"
                      "  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
@@ -112,6 +112,15 @@ def edges(d):
     s += "  float hasn = %s > 0.5 ? 1 : 0;\n" % ("mx" if d == 0 else "my")
     s += "  float nrec = rec - hasn * %s;\n" % ("20" if d == 0 else "20 * R.x")
     s += fetch("mh", "rec", 3) + fetch("nh", "nrec", 3)
+    # reference plane set of each 8x8 quadrant (4 bytes per macroblock at W.z; byte q is component 3 - q): the
+    # two quadrants along this pair of rows / columns and the neighbour's quadrant across edge 0
+    s += "  float rfi = W.z + mb, nrfi = rfi - hasn * %s;\n" % ("1" if d == 0 else "R.x")
+    s += "  float4 rf;\n  asm { vfetch rf, rfi, texcoord0 };\n  float4 rn;\n  asm { vfetch rn, nrfi, texcoord0 };\n"
+    if d == 0:
+        s += ("  float rc0 = s > 0.5 ? rf.y : rf.w, rc1 = s > 0.5 ? rf.x : rf.z, rcn = s > 0.5 ? rn.x : rn.z;\n")
+    else:
+        s += ("  float rc0 = s > 0.5 ? rf.z : rf.w, rc1 = s > 0.5 ? rf.x : rf.y, rcn = s > 0.5 ? rn.x : rn.y;\n")
+    s += ("  float rd0 = abs( rcn - rc0 ) > 0.5 ? 1 : 0, rd2 = abs( rc1 - rc0 ) > 0.5 ? 1 : 0;\n")
     # motion vectors: v<r>_<e> of this macroblock, n<r> of the neighbour's block across edge 0
     if d == 0:
         s += "  float mvb = rec + 4 + 8 * s, nvb = nrec + 4 + 8 * s;\n"
@@ -139,8 +148,11 @@ def edges(d):
             else:
                 qbit, q, intra = (r * 4 + 3 if d == 0 else 12 + r), "n%d" % r, "in0"
             qv = "mnz" if e else "nnz"
+            mvd = "MvDiff( v%d_%d, %s )" % (r, e, q)
+            if e in (0, 2):                 # across 8x8 quadrants: different reference pictures also give 1
+                mvd = "max( %s, rd%d )" % (mvd, e)
             s += ("  float bs%d_%d = %s > 0.5 ? %d : ( max( Bit( mnz, %.10g ), Bit( %s, %.10g ) ) > 0.5 ? 2 : "
-                  "MvDiff( v%d_%d, %s ) );\n") % (r, e, intra, 3 if e else 4, 2.0 ** -mbit, qv, 2.0 ** -qbit, r, e, q)
+                  "%s );\n") % (r, e, intra, 3 if e else 4, 2.0 ** -mbit, qv, 2.0 ** -qbit, mvd)
     s += "  float eon1 = fon * ( 1 - mh0.z );\n"
     on = ["on0", "eon1", "fon", "eon1"]
     # luma: edge 0 with the averaged qp, edges 1-3 with this macroblock's
