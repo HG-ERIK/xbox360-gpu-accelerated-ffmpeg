@@ -122,10 +122,45 @@ static void diff_detail(const app_clip *clip, int index, const X360HwPicture *pi
 }
 
 
+/* The 99th percentile and the three slowest access units (run, index, ms, bytes) of the n times. */
+static void slowest(const app_clip *clip, const float *ms, int n, int per, const char *row)
+{
+    if (!ms || !n)
+        return;
+    float *s = (float *)malloc(n * sizeof(float));
+    if (!s)
+        return;
+    memcpy(s, ms, n * sizeof(float));
+    for (int i = 1; i < n; i++) {               /* insertion sort: a few thousand values */
+        float v = s[i];
+        int j = i;
+        for (; j > 0 && s[j - 1] > v; j--)
+            s[j] = s[j - 1];
+        s[j] = v;
+    }
+    int top[3] = { -1, -1, -1 };
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < 3; k++)
+            if (top[k] < 0 || ms[i] > ms[top[k]]) {
+                for (int m = 2; m > k; m--)
+                    top[m] = top[m - 1];
+                top[k] = i;
+                break;
+            }
+    app_log("%-16s p99 %6.2f ms | slowest:", row, s[(n * 99) / 100]);
+    for (int k = 0; k < 3 && top[k] >= 0; k++) {
+        int au = top[k] % per;
+        app_log(" run %d unit %d %.2f ms %d bytes;", top[k] / per, au, ms[top[k]], au < clip->count ? clip->size[au] : 0);
+    }
+    app_log("\n");
+    free(s);
+}
+
 static void row_gpu(const app_clip *clip, bool check)
 {
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
-    int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0;
+    int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0, per = clip->count + DRAIN, n = 0;
+    float *ms = (float *)calloc(RUNS * per, sizeof(float));    /* parse time of every access unit, every run */
     for (int run = 0; run < RUNS && unsupported < 0; run++) {
         AVCodecContext *c = x360hw_open(clip->width, clip->height);
         if (!c) { app_log("GPU decoder could not open\n"); return; }
@@ -139,6 +174,8 @@ static void row_gpu(const app_clip *clip, bool check)
             int r = x360hw_decode(c, &pkt, &got);
             LARGE_INTEGER t1 = app_now();
             parse.add(app_ms(t0, t1));
+            if (ms) ms[run * per + i] = (float)app_ms(t0, t1);
+            n = run * per + i + 1;
             if (r == X360HW_UNSUPPORTED) { unsupported = i; break; }
             if (r < 0) { errors++; continue; }
             if (!got) continue;
@@ -161,6 +198,8 @@ static void row_gpu(const app_clip *clip, bool check)
         if (out) total.add(app_ms(start, app_now()) / out);
         x360hw_close(&c);
     }
+    slowest(clip, ms, n, per, check ? "GPU check" : "GPU overlapped");
+    free(ms);
     if (unsupported >= 0) {
         app_log("%-16s access unit %d uses a feature the GPU path does not support yet\n", check ? "GPU check" : "GPU overlapped",
                 unsupported);

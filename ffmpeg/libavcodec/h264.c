@@ -3193,6 +3193,7 @@ static int h264_slice_header_init(H264Context *h, int reinit)
     }
 
     h->context_initialized = 1;
+    h->max_contexts = h->slice_context_count;    /* the first picture too: decode_nal_units set 1 before */
 
     return 0;
 }
