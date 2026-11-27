@@ -15,15 +15,16 @@ software decoder. Streams with features the GPU path does not handle yet go to p
 |---|---|
 | High profile, 8-bit 4:2:0, progressive | supported |
 | CABAC | supported |
-| I and P pictures, one reference picture | supported |
+| I, P and B pictures (B: direct spatial and temporal, b-pyramid) | supported |
+| Multiple reference pictures, list reordering | supported |
+| Weighted prediction: explicit in P, implicit in B | supported |
 | Intra 4x4, 8x8, 16x16 | supported |
 | 8x8 transform | supported |
 | Deblocking filter | supported |
 | Multiple slices per picture | supported |
 | 1280x720 | supported, tested |
-| B pictures | not yet (software fallback) |
-| Multiple reference pictures | not yet (software fallback) |
-| Weighted prediction | not yet (software fallback) |
+| Long-term reference pictures | implemented, not tested yet |
+| Weighted prediction: explicit in B | implemented, not tested yet |
 | CAVLC | not yet (software fallback) |
 | Interlaced, MBAFF, PAFF | not yet (software fallback) |
 | Standard FFmpeg hwaccel interface (`get_format`) | not yet |
