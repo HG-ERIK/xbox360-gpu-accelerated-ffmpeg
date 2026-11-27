@@ -4553,6 +4553,10 @@ static void gpujob_fill(H264Context *h)
     j->slice     = h->slice_num;
     for (i = 0, nz = 0; i < 16; i++)                    /* in a register: no load-hit-store per bit */
         nz |= (h->non_zero_count[mb_xy][i] != 0) << i;
+    if (!h->pps.cabac && IS_8x8DCT(mb_type))         /* CAVLC 8x8: the loop filter takes the 8x8 coded bits (cbp) */
+        for (i = 0, nz = 0; i < 4; i++)
+            if (h->cbp_table[mb_xy] & (0x1000 << i))
+                nz |= 0x33 << ((i & 1) * 2 + (i >> 1) * 8);
     j->nnz       = nz;
     if (!j->intra) {
         const int b_xy = h->mb2b_xy[mb_xy];
@@ -4839,8 +4843,6 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
             bad |= GJ_FIELD;
         if (h->sps.chroma_format_idc != 1 || h->sps.bit_depth_luma != 8)
             bad |= GJ_FORMAT;
-        if (!h->pps.cabac)
-            bad |= GJ_CAVLC;
         if (ff_h264_gpujob_sets) {      /* every reference must be in a plane set; its weights for the MC */
             GpuSliceRefs *t = &ff_h264_gpujob_slices[h->slice_num & 255];
             int k, l, c;

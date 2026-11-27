@@ -25,7 +25,7 @@ software decoder. Streams with features the GPU path does not handle yet go to p
 | 1280x720 | supported, tested |
 | Long-term reference pictures | implemented, not tested yet |
 | Weighted prediction: explicit in B | implemented, not tested yet |
-| CAVLC | not yet (software fallback) |
+| CAVLC (Baseline, Main and High profile) | supported |
 | Interlaced, MBAFF, PAFF | not yet (software fallback) |
 | Standard FFmpeg hwaccel interface (`get_format`) | not yet |
 | 1080p | not yet tested |
