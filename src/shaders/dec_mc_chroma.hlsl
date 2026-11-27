@@ -30,11 +30,13 @@ void main( int index : INDEX )
   float4 px0 = float4( b0.x, b0.y, b1.x, b1.y ), px1 = float4( b0.z, b0.w, b1.z, b1.w );
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
   float mb = jc.z, quad = B( jc.w, 1 ) + 2 * B( jc.w, 2 ), has = D.z < 0.5 ? B( jc.w, 64 ) : B( jc.w, 128 );
-  float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;
+  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
   px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px3 = clamp( floor( ( px3 * WT.x + WT.y ) / WT.z ), 0, 255 );
+  float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;
   float ri0 = rb + 0;
   float4 cv0;
   asm { vfetch cv0, ri0, normal0 };
@@ -51,8 +53,6 @@ void main( int index : INDEX )
   px1 = clamp( px1 + float4( cv0.y, cv1.y, cv2.y, cv3.y ) * has, 0, 255 );
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * has, 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * has, 0, 255 );
-  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
-  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
   asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx

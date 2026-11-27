@@ -84,6 +84,7 @@ EDGE_HEAD = """float4 ExportBase : register( c0 );
 float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
+float4 U : register( c4 );
 float4 TA[52] : register( c16 );
 float4 TB[52] : register( c68 );
 float Bit( float v, float k ) { return floor( v * k ) - 2 * floor( v * k * 0.5 ); }
@@ -121,6 +122,10 @@ def edges(d):
     else:
         s += ("  float rc0 = s > 0.5 ? rf.z : rf.w, rc1 = s > 0.5 ? rf.x : rf.y, rcn = s > 0.5 ? rn.x : rn.y;\n")
     s += ("  float rd0 = abs( rcn - rc0 ) > 0.5 ? 1 : 0, rd2 = abs( rc1 - rc0 ) > 0.5 ? 1 : 0;\n")
+    # B pictures (U.x 1): the motion part of every strength from the CPU (ff_h264_gpujob_bmasks), a byte per
+    # direction and pair at U.y + mb: bit r * 4 + e
+    s += "  float rmi = U.y + mb;\n  float4 rm;\n  asm { vfetch rm, rmi, texcoord0 };\n"
+    s += "  float mk = s > 0.5 ? rm.%s : rm.%s;\n" % (("z", "w") if d == 0 else ("x", "y"))
     # motion vectors: v<r>_<e> of this macroblock, n<r> of the neighbour's block across edge 0
     if d == 0:
         s += "  float mvb = rec + 4 + 8 * s, nvb = nrec + 4 + 8 * s;\n"
@@ -151,6 +156,7 @@ def edges(d):
             mvd = "MvDiff( v%d_%d, %s )" % (r, e, q)
             if e in (0, 2):                 # across 8x8 quadrants: different reference pictures also give 1
                 mvd = "max( %s, rd%d )" % (mvd, e)
+            mvd = "( U.x > 0.5 ? Bit( mk, %.10g ) : %s )" % (2.0 ** -(r * 4 + e), mvd)
             s += ("  float bs%d_%d = %s > 0.5 ? %d : ( max( Bit( mnz, %.10g ), Bit( %s, %.10g ) ) > 0.5 ? 2 : "
                   "%s );\n") % (r, e, intra, 3 if e else 4, 2.0 ** -mbit, qv, 2.0 ** -qbit, mvd)
     s += "  float eon1 = fon * ( 1 - mh0.z );\n"

@@ -40,11 +40,14 @@ void main( int index : INDEX )
   px0 = J( B0, B1, B2, B3, B4, B5 ); px1 = J( B1, B2, B3, B4, B5, B6 ); px2 = J( B2, B3, B4, B5, B6, B7 ); px3 = J( B3, B4, B5, B6, B7, B8 );
   if( fy == 1 ) { px0 = Avg4( Half( B2 ), px0 ); px1 = Avg4( Half( B3 ), px1 ); px2 = Avg4( Half( B4 ), px2 ); px3 = Avg4( Half( B5 ), px3 ); }
   if( fy == 3 ) { px0 = Avg4( Half( B3 ), px0 ); px1 = Avg4( Half( B4 ), px1 ); px2 = Avg4( Half( B5 ), px2 ); px3 = Avg4( Half( B6 ), px3 ); }
+  float mb = jq.z;
+  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );
+  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;
   px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px3 = clamp( floor( ( px3 * WT.x + WT.y ) / WT.z ), 0, 255 );
-  float mb = jq.z;
   float rb = W.y + mb * 96 + blk * 4;
   float ri0 = rb + 0;
   float4 cv0;
@@ -62,9 +65,6 @@ void main( int index : INDEX )
   px1 = clamp( px1 + float4( cv0.y, cv1.y, cv2.y, cv3.y ) * has, 0, 255 );
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * has, 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * has, 0, 255 );
-  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
-  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );
-  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;
   asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx

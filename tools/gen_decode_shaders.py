@@ -196,30 +196,44 @@ def export_rows(dst):
             " mov eM2, px2.wzyx\n mov eM3, px3.wzyx\n };\n" % dst)
 
 
-def mc_luma(c):
+def bi_combine(dest):
+    """Bi-prediction, second pass: the first prediction (list 0) is in the tiles at dest; FFmpeg's
+    biweight_h264_pixels / avg: clip((p0 * w0 + p1 * w1 + offset) >> (denominator + 1)), jw = (w0, w1, offset,
+    2^(denominator + 1)) from the job."""
+    s = "".join("  float ti%d = %s + %d;\n  float4 t%d;\n  asm { vfetch t%d, ti%d, texcoord0 };\n" % (r, dest, r, r, r, r)
+                for r in range(4))
+    return s + "".join("  px%d = clamp( floor( ( t%d.wzyx * jw.x + px%d * jw.y + jw.z ) / jw.w ), 0, 255 );\n" % (r, r, r)
+                       for r in range(4))
+
+
+def mc_luma(c, bi=False):
     """4x4 luma block, four items per quadrant job. Job (8 bytes, SHORT4 position0): quarter-pel position x, y in
     the reference of the 8x8 quadrant (one vector), macroblock, quadrant + 4 x coded mask of its four 4x4 blocks
-    + 64 x Cb coded + 128 x Cr coded (the chroma shader reads the same jobs)."""
+    + 64 x Cb coded + 128 x Cr coded (the chroma shader reads the same jobs). bi: the second pass of a
+    bi-predicted quadrant, 32-byte jobs (position1 luma weights, position2 / 3 Cb / Cr weights), tiles in stream 2."""
     s = MC_HEAD + LUMA_HEAD
     s += ("  float jq4 = floor( index * 0.25 ), sub = index - 4 * jq4, jn = jq4 + W.x;\n  float4 jq;\n"
-          "  asm { vfetch jq, jn, position0 };\n"
-          "  float qx = jq.x + B( sub, 1 ) * 16, qy = jq.y + B( sub, 2 ) * 16;\n"
+          "  asm { vfetch jq, jn, position0 };\n")
+    if bi:
+        s += "  float4 jw;\n  asm { vfetch jw, jn, position1 };\n"
+    s += ("  float qx = jq.x + B( sub, 1 ) * 16, qy = jq.y + B( sub, 2 ) * 16;\n"
           "  float quad = B( jq.w, 1 ) + 2 * B( jq.w, 2 ), blk = 4 * quad + sub;\n"
           "  float pw = sub < 1.5 ? ( sub < 0.5 ? 4 : 8 ) : ( sub < 2.5 ? 16 : 32 ), has = B( jq.w, pw );\n")
     s += ("  float xi = floor( qx / 4 ), yi = floor( qy / 4 ), fx = qx - 4 * xi, fy = qy - 4 * yi;\n"
           "  float x = xi, y = yi, hx = fx == 3 ? 1 : 0, hy = fy == 3 ? 1 : 0;\n"
           "  float4 px0, px1, px2, px3;\n")
-    s += LUMA_BODY[c] + weight()
+    s += LUMA_BODY[c]
     s += ("  float mb = jq.z;\n"
-          "  float rb = W.y + mb * 96 + blk * 4;\n")
-    s += add_residual("rb", "has")
-    s += ("  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
+          "  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
           "  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );\n"
           "  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;\n")
+    s += bi_combine("dest") if bi else weight()
+    s += "  float rb = W.y + mb * 96 + blk * 4;\n"
+    s += add_residual("rb", "has")
     return s + export_rows("dest") + "}\n"
 
 
-def mc_chroma():
+def mc_chroma(bi=False):
     """4x4 chroma pixels of one plane (one draw per plane) for an 8x8 luma quadrant, bilinear per 2x2. Same job as
     the luma: a chroma position in eighth pels equals the luma one in quarter pels."""
     s = MC_HEAD + """float4 C2x2( float X, float Y )
@@ -237,15 +251,20 @@ void main( int index : INDEX )
   float jn = index + W.x;
   float4 jc;
   asm { vfetch jc, jn, position0 };
-  float4 b0 = C2x2( jc.x, jc.y ), b1 = C2x2( jc.x + 16, jc.y ), b2 = C2x2( jc.x, jc.y + 16 ), b3 = C2x2( jc.x + 16, jc.y + 16 );
+"""
+    if bi:
+        s += ("  float4 jb, jr;\n  asm { vfetch jb, jn, position2 };\n  asm { vfetch jr, jn, position3 };\n"
+              "  float4 jw = D.z < 0.5 ? jb : jr;\n")
+    s += """  float4 b0 = C2x2( jc.x, jc.y ), b1 = C2x2( jc.x + 16, jc.y ), b2 = C2x2( jc.x, jc.y + 16 ), b3 = C2x2( jc.x + 16, jc.y + 16 );
   float4 px0 = float4( b0.x, b0.y, b1.x, b1.y ), px1 = float4( b0.z, b0.w, b1.z, b1.w );
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
   float mb = jc.z, quad = B( jc.w, 1 ) + 2 * B( jc.w, 2 ), has = D.z < 0.5 ? B( jc.w, 64 ) : B( jc.w, 128 );
-  float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;
+  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
 """
-    s += weight() + add_residual("rb", "has")
-    s += ("  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
-          "  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;\n")
+    s += bi_combine("dest") if bi else weight()
+    s += "  float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;\n"
+    s += add_residual("rb", "has")
     return s + export_rows("dest") + "}\n"
 
 
@@ -513,6 +532,9 @@ def main():
     for c in range(6):
         shaders["dec_mc_luma%d" % c] = mc_luma(c)
     shaders["dec_mc_chroma"] = mc_chroma()
+    for c in range(6):
+        shaders["dec_mcbi_luma%d" % c] = mc_luma(c, True)
+    shaders["dec_mcbi_chroma"] = mc_chroma(True)
     p8 = pred8x8l_tables()
     for m in range(7):
         shaders["dec_i16_m%d" % m] = intra16(m)

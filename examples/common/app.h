@@ -207,8 +207,8 @@ static bool app_load_clip(const char *path, app_clip *clip)
 static void app_packet(const app_clip *clip, int i, AVPacket *pkt)
 {
     av_init_packet(pkt);
-    pkt->data = clip->data + clip->offset[i];
-    pkt->size = clip->size[i];
+    pkt->data = i < clip->count ? clip->data + clip->offset[i] : NULL;  /* past the end: empty, drains the decoder */
+    pkt->size = i < clip->count ? clip->size[i] : 0;
 }
 
 /* Plain FFmpeg H.264 decoder, 4 slice threads. fast: FFmpeg's fast mode without deblocking. */
@@ -217,7 +217,6 @@ static AVCodecContext *app_open_software(bool fast)
     AVCodec *codec = &ff_h264_decoder;
     AVCodecContext *c = avcodec_alloc_context3(codec);
     if (!c) return NULL;
-    c->flags |= CODEC_FLAG_LOW_DELAY;
     c->err_recognition = AV_EF_CAREFUL;
     c->thread_type = FF_THREAD_SLICE;
     c->thread_count = 4;

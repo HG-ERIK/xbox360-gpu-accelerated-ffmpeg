@@ -56,6 +56,8 @@ void gpu_deblock_invalidate_planes(void);
 /* Full GPU decoding: before each picture's parse, switch to the other set of CPU-written inputs (waits only if
  * the GPU still reads it). gpu_deblock_wait: until the last picture's GPU work is done (before CPU reads). */
 void gpu_deblock_begin_picture(void);
+/* Parse-only mode: the plane set of the picture to show (FFmpeg's output order, ff_h264_gpujob_out_set). */
+void gpu_deblock_show(int set);
 /* Takes back the last picture (bad: not shown, not a reference); the one before is shown again. */
 void gpu_deblock_drop_last(void);
 void gpu_deblock_wait(void);

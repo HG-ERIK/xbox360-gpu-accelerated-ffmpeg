@@ -36,11 +36,14 @@ void main( int index : INDEX )
   float x = xi, y = yi, hx = fx == 3 ? 1 : 0, hy = fy == 3 ? 1 : 0;
   float4 px0, px1, px2, px3;
   px0 = Row4( x, y ); px1 = Row4( x, y + 1 ); px2 = Row4( x, y + 2 ); px3 = Row4( x, y + 3 );
+  float mb = jq.z;
+  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );
+  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;
   px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px3 = clamp( floor( ( px3 * WT.x + WT.y ) / WT.z ), 0, 255 );
-  float mb = jq.z;
   float rb = W.y + mb * 96 + blk * 4;
   float ri0 = rb + 0;
   float4 cv0;
@@ -58,9 +61,6 @@ void main( int index : INDEX )
   px1 = clamp( px1 + float4( cv0.y, cv1.y, cv2.y, cv3.y ) * has, 0, 255 );
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * has, 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * has, 0, 255 );
-  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
-  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );
-  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;
   asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx

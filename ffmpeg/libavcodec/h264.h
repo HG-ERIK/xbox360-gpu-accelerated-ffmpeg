@@ -1055,6 +1055,17 @@ typedef struct GpuSliceRefs {
     uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
 } GpuSliceRefs;
 extern GpuSliceRefs ff_h264_gpujob_slices[256];
+/* B pictures: list 1 reference index per quadrant (4 bytes per macroblock), list 1 motion vectors (16 x 2 int16 per
+ * macroblock, raster order), implicit weights per slice (slice_num & 63) [ref0][ref1], CPU only. */
+extern uint8_t *ff_h264_gpujob_refidx1;
+extern int16_t *ff_h264_gpujob_mv1;
+extern int16_t ff_h264_gpujob_implicit[64][32][32];
+/* The picture has B slices; the plane set of the picture FFmpeg output last (display order). */
+extern int ff_h264_gpujob_has_b;
+extern int ff_h264_gpujob_out_set;
+/* After the parse of a picture with B slices: the motion part of every deblocking strength (FFmpeg's check_mv),
+ * 4 bytes per macroblock: byte dir * 2 + pair, bit row_or_column_in_pair * 4 + edge. */
+void ff_h264_gpujob_bmasks(uint8_t *out);
 /* If set: called by the slice thread when a slice is parsed (context, first macroblock, macroblocks). */
 extern void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
 /* Macroblocks parsed into GPU jobs (parse-only mode), summed after each slice dispatch; the caller zeroes it before

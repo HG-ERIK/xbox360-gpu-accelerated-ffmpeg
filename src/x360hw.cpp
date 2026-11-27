@@ -10,6 +10,7 @@ extern AVCodec ff_h264_decoder;
 extern int ff_h264_gpujob_mode;
 extern int ff_h264_slice_contexts;
 extern volatile long ff_h264_gpujob_bad;
+extern int ff_h264_gpujob_out_set;
 void ff_h264_gpujob_reset(void);
 /* XBMC-360's pthreads (FFmpeg's slice threads) */
 int ptw32_processInitialize(void);
@@ -63,7 +64,6 @@ AVCodecContext *x360hw_open(int width, int height)
     AVCodecContext *c = codec ? avcodec_alloc_context3(codec) : NULL;
     if (!c)
         return NULL;
-    c->flags |= CODEC_FLAG_LOW_DELAY;
     c->err_recognition = AV_EF_CAREFUL;
     c->thread_type = FF_THREAD_SLICE;
     c->thread_count = 4;
@@ -110,6 +110,13 @@ int x360hw_decode(AVCodecContext *c, AVPacket *pkt, int *got)
     if (!frame && !(frame = avcodec_alloc_frame()))
         return X360HW_ERROR;
     *got = 0;
+    if (!pkt->size) {                       /* end of stream: FFmpeg outputs the pictures it still holds */
+        if (avcodec_decode_video2(c, frame, got, pkt) < 0)
+            return X360HW_ERROR;
+        if (*got)
+            gpu_deblock_show(ff_h264_gpujob_out_set);
+        return X360HW_OK;
+    }
     gpu_deblock_sync();
     gpu_idct_begin();
     gpu_deblock_begin_picture();
@@ -131,7 +138,8 @@ int x360hw_decode(AVCodecContext *c, AVPacket *pkt, int *got)
         *got = 0;
         return X360HW_UNSUPPORTED;
     }
-    *got = *got && built;
+    if (*got)                               /* FFmpeg's output picture (display order) */
+        gpu_deblock_show(ff_h264_gpujob_out_set);
     return X360HW_OK;
 }
 

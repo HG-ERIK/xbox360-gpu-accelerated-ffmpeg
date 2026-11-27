@@ -9,9 +9,13 @@
 #include "../examples/common/app.h"
 
 #define RUNS 3
+#define DRAIN 20                /* empty packets after the clip: the pictures still held for display order */
 
 static uint32_t *ref_hash;
 static int ref_count;
+#define KEEP 16                 /* FFmpeg's first pictures kept for diff_detail */
+static uint8_t *ref_pic[KEEP];
+static char ref_type[KEEP];
 
 /* FNV-1a over the visible part of the three planes. */
 static uint32_t hash_planes(uint8_t *const data[3], const int pitch[3], int w, int h)
@@ -43,7 +47,7 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
     for (int run = 0; run < RUNS; run++) {
         AVCodecContext *c = app_open_software(fast);
         int out = 0;
-        for (int i = 0; c && i < clip->count; i++) {
+        for (int i = 0; c && i < clip->count + DRAIN; i++) {
             AVPacket pkt;
             int got = 0;
             app_packet(clip, i, &pkt);
@@ -55,6 +59,15 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
             if (reference && run == 0) {
                 ref_hash[out] = hash_planes(f->data, f->linesize, clip->width, clip->height);
                 ref_count = out + 1;
+                if (out < KEEP && (ref_pic[out] = (uint8_t *)malloc(clip->width * clip->height * 3 / 2)) != NULL) {
+                    uint8_t *d = ref_pic[out];
+                    for (int p = 0; p < 3; p++) {
+                        int pw = p ? clip->width / 2 : clip->width, ph = p ? clip->height / 2 : clip->height;
+                        for (int y = 0; y < ph; y++, d += pw)
+                            memcpy(d, f->data[p] + y * f->linesize[p], pw);
+                    }
+                    ref_type[out] = av_get_picture_type_char(f->pict_type);
+                }
             } else if (reference && ref_hash[out] != hash_planes(f->data, f->linesize, clip->width, clip->height))
                 bad++;                          /* FFmpeg not repeatable: the reference is not usable */
             out++;
@@ -66,6 +79,49 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
             dec.avg(), dec.max, clip->count, errors, reference && bad ? ", REFERENCE NOT REPEATABLE" : "");
 }
 
+/* The first GPU picture that differs (one of the first KEEP): the macroblocks that differ and the first differing
+ * pixel of each plane, against FFmpeg's saved picture. */
+static void diff_detail(const app_clip *clip, int index, const X360HwPicture *pic)
+{
+    if (index >= KEEP || !ref_pic[index])
+        return;
+    int w = clip->width, h = clip->height, bad[3] = { 0 }, fx[3] = { -1, -1, -1 }, fy[3] = { -1, -1, -1 };
+    for (int p = 0; p < 3; p++) {
+        int s = p ? 8 : 16, pw = p ? w / 2 : w, ph = p ? h / 2 : h;
+        const uint8_t *r = ref_pic[index] + (p ? w * h + (p - 1) * (w / 2) * (h / 2) : 0);
+        for (int my = 0; my < ph / s; my++)
+            for (int mx = 0; mx < pw / s; mx++) {
+                bool d = false;
+                for (int y = 0; y < s; y++)
+                    for (int x = 0; x < s; x++)
+                        if (r[(my * s + y) * pw + mx * s + x] != pic->data[p][(my * s + y) * pic->pitch[p] + mx * s + x]) {
+                            if (!d && fx[p] < 0) { fx[p] = mx * s + x; fy[p] = my * s + y; }
+                            d = true;
+                        }
+                bad[p] += d;
+            }
+    }
+    app_log("first mismatch: picture %d type %c, macroblocks differing Y %d U %d V %d, first pixel Y (%d,%d) "
+            "U (%d,%d) V (%d,%d)\n", index, ref_type[index], bad[0], bad[1], bad[2], fx[0], fy[0], fx[1], fy[1], fx[2], fy[2]);
+    for (int my = 0; my < h / 16; my++) {        /* map: luma macroblocks that differ (max difference 1-9, + more) */
+        char row[256];
+        int n = 0;
+        for (int mx = 0; mx < w / 16 && n < 250; mx++) {
+            int m = 0;
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++) {
+                    int v = ref_pic[index][(my * 16 + y) * w + mx * 16 + x] - pic->data[0][(my * 16 + y) * pic->pitch[0] + mx * 16 + x];
+                    if (v < 0) v = -v;
+                    if (v > m) m = v;
+                }
+            row[n++] = m == 0 ? '.' : m < 10 ? (char)('0' + m) : '+';
+        }
+        row[n] = 0;
+        app_log("%s\n", row);
+    }
+}
+
+
 static void row_gpu(const app_clip *clip, bool check)
 {
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
@@ -75,7 +131,7 @@ static void row_gpu(const app_clip *clip, bool check)
         if (!c) { app_log("GPU decoder could not open\n"); return; }
         out = 0;
         LARGE_INTEGER start = app_now();
-        for (int i = 0; i < clip->count; i++) {
+        for (int i = 0; i < clip->count + DRAIN; i++) {
             AVPacket pkt;
             int got = 0;
             app_packet(clip, i, &pkt);
@@ -93,7 +149,10 @@ static void row_gpu(const app_clip *clip, bool check)
                 x360hw_picture(&pic);
                 if (out >= ref_count || ref_hash[out] != hash_planes(pic.data, pic.pitch, clip->width, clip->height)) {
                     bad++;
-                    if (first_bad < 0) first_bad = out;
+                    if (first_bad < 0) {
+                        first_bad = out;
+                        diff_detail(clip, out, &pic);
+                    }
                 }
             }
             out++;
