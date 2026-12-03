@@ -79,6 +79,10 @@
 #include "shaders/db_luma_vr.h"
 #include "shaders/db_luma_hm.h"
 #include "shaders/db_chroma_vr.h"
+#include "shaders/db_mbaff_lv.h"
+#include "shaders/db_mbaff_cv.h"
+#include "shaders/db_mbaff_lh.h"
+#include "shaders/db_mbaff_ch.h"
 #include "shaders/db_chroma_hm.h"
 #include "shaders/dec_mc_luma0.h"
 #include "shaders/dec_mc_luma1.h"
@@ -185,6 +189,7 @@ IDirect3DVertexBuffer9 g_vb;
 IDirect3DVertexDeclaration9 *g_decl;
 IDirect3DPixelShader9 *g_ps;
 IDirect3DVertexShader9 *g_vs[16];
+IDirect3DVertexShader9 *g_mbVs[4];  /* MBAFF deblocking: luma, chroma vertical (per row); luma, chroma horizontal */
 /* GPU edges: the edge pass reads FFmpeg's GpuJobMb records (g_rec) and writes every step's jobs in fixed slots
  * (macroblock row * 4 + part): luma (normal and strong in one list), chroma. The step shaders (db_*m) take a
  * job's position from its slot, so the pixel fetches do not wait for the job fetch. */
@@ -228,6 +233,7 @@ int g_inNeed[120 + 68];             /* per deblock wave w: the last intra level 
 struct InJob { int key; short j[4]; } *g_inTmp;
 short g_mbLevel[120 * 68];           /* per macroblock: its last intra level (0: inter) */
 BYTE *g_field;                      /* per macroblock: 1 = field macroblock (MBAFF), written by the parse */
+int *g_rowL, *g_rowC;               /* MBAFF intra levels per picture row (IntraRange) */
 IDirect3DVertexDeclaration9 *g_inDecl;
 IDirect3DVertexShader9 *g_inVs[IN_SHADERS], *g_inVsF[IN_SHADERS];
 }
@@ -351,14 +357,19 @@ void BuildJobs(int *lumaJobs, int *chromaJobs)
 }
 
 /* MBAFF deblocking. FFmpeg's loop filter records every edge it would filter (ff_h264_deblock_mbaff, with the row
- * stride); MbaffApply filters them on the CPU in the order the GPU passes will use: per macroblock pair, all
- * vertical edges, then the top macroblock's horizontal edges, then the bottom one's. A field macroblock's
- * horizontal edges are those of 16 (chroma 8) rows of its parity; a frame macroblock under a field pair has its top
- * edge twice, once per parity (h0). t: 0 not filtered, 255 strong, luma tc + 1, chroma tc. */
+ * stride); the GPU filters them after the intra levels (MbaffSteps), per macroblock pair wave: all vertical edges,
+ * then the top macroblock's horizontal edges, then the bottom one's. A field macroblock's horizontal edges are those
+ * of 16 (chroma 8) rows of its parity; a frame macroblock under a field pair has its top edge twice, once per parity
+ * (slots 4, 5). t: 0 not filtered, 255 strong, luma tc + 1, chroma tc. */
 struct MbE { BYTE a, b, t[4]; };
-int Clip(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 MbE *g_mvl, *g_mvc, *g_mhl, *g_mhc;  /* vertical: per row and edge; horizontal: per macroblock and edge */
 bool g_mbaffDb;                     /* this picture's edges were recorded */
+/* GPU jobs (16 bytes, position3 = x, z, Y low, Y high), per pair wave and kind: 0 / 1 luma / chroma vertical rows,
+ * 2 / 3 the twice filtered top edge, 4 / 5 the top macroblock's horizontal edges, 6 / 7 the bottom one's. */
+struct MJ { BYTE a[4], b[4], t[4], x, z, ylo, yhi; };
+BYTE *g_mbJob;
+IDirect3DVertexBuffer9 g_mbVb;
+int *g_mbFirst;                     /* [waves * 8 + 1] */
 
 void MbaffHook(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc)
 {
@@ -422,102 +433,119 @@ void MbaffHook(int kind, const uint8_t *pix, int stride, int alpha, int beta, co
         m->t[k] = !tc ? 255 : (BYTE)(c ? (tc[k] > 0 ? tc[k] : 0) : tc[k] + 1);
 }
 
-/* FFmpeg's h264_loop_filter_luma(_intra) / chroma(_intra) on one line across an edge: p[-k * d], q = p[0]. */
-void LumaLine(BYTE *p, int d, int alpha, int beta, int t)
+/* The jobs from the recorded edges (fill: else only counted), sorted by wave and kind into g_mbFirst. */
+int MbaffBuild(bool fill)
 {
-    const int p0 = p[-d], p1 = p[-2 * d], p2 = p[-3 * d], q0 = p[0], q1 = p[d], q2 = p[2 * d];
-    if (abs(p0 - q0) >= alpha || abs(p1 - p0) >= beta || abs(q1 - q0) >= beta)
-        return;
-    if (t == 255) {
-        const int p3 = p[-4 * d], q3 = p[3 * d];
-        if (abs(p0 - q0) < ((alpha >> 2) + 2)) {
-            if (abs(p2 - p0) < beta) {
-                p[-d] = (BYTE)((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
-                p[-2 * d] = (BYTE)((p2 + p1 + p0 + q0 + 2) >> 2);
-                p[-3 * d] = (BYTE)((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
-            } else
-                p[-d] = (BYTE)((2 * p1 + p0 + q1 + 2) >> 2);
-            if (abs(q2 - q0) < beta) {
-                p[0] = (BYTE)((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
-                p[d] = (BYTE)((p0 + q0 + q1 + q2 + 2) >> 2);
-                p[2 * d] = (BYTE)((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
-            } else
-                p[0] = (BYTE)((2 * q1 + q0 + p1 + 2) >> 2);
-        } else {
-            p[-d] = (BYTE)((2 * p1 + p0 + q1 + 2) >> 2);
-            p[0] = (BYTE)((2 * q1 + q0 + p1 + 2) >> 2);
-        }
-        return;
-    }
-    const int tc0 = t - 1;
-    int tc = tc0;
-    if (abs(p2 - p0) < beta) {
-        if (tc0) p[-2 * d] = (BYTE)(p1 + Clip(((p2 + ((p0 + q0 + 1) >> 1)) >> 1) - p1, -tc0, tc0));
-        tc++;
-    }
-    if (abs(q2 - q0) < beta) {
-        if (tc0) p[d] = (BYTE)(q1 + Clip(((q2 + ((p0 + q0 + 1) >> 1)) >> 1) - q1, -tc0, tc0));
-        tc++;
-    }
-    const int delta = Clip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
-    p[-d] = (BYTE)Clip(p0 + delta, 0, 255);
-    p[0] = (BYTE)Clip(q0 - delta, 0, 255);
-}
-
-void ChromaLine(BYTE *p, int d, int alpha, int beta, int t)
-{
-    const int p0 = p[-d], p1 = p[-2 * d], q0 = p[0], q1 = p[d];
-    if (abs(p0 - q0) >= alpha || abs(p1 - p0) >= beta || abs(q1 - q0) >= beta)
-        return;
-    if (t == 255) {
-        p[-d] = (BYTE)((2 * p1 + p0 + q1 + 2) >> 2);
-        p[0] = (BYTE)((2 * q1 + q0 + p1 + 2) >> 2);
-        return;
-    }
-    const int delta = Clip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -t, t);
-    p[-d] = (BYTE)Clip(p0 + delta, 0, 255);
-    p[0] = (BYTE)Clip(q0 - delta, 0, 255);
-}
-
-/* One macroblock's horizontal edges (c: chroma plane 1, 2 or 0 luma), row k of its view at row0 + k * rs. */
-void MbaffH(BYTE *pl, int pitch, int c, int mx, int my)
-{
-    const int sz = c ? 8 : 16, pr = my >> 1, top = pr * 2 * sz, fld = g_field[my * g_mbw + mx];
-    const MbE *m = c ? &g_mhc[((c - 1) * g_mbs + my * g_mbw + mx) * 6] : &g_mhl[(my * g_mbw + mx) * 6];
-    for (int e = 4; e < 6; e++)                     /* a frame macroblock's top edge, once per parity */
-        if (m[e].a)
-            for (int i = 0; i < sz; i++) {
-                BYTE *p = pl + (top + e - 4) * pitch + mx * sz + i;
-                if (m[e].t[i / (sz / 4)])
-                    (c ? ChromaLine : LumaLine)(p, 2 * pitch, m[e].a, m[e].b, m[e].t[i / (sz / 4)]);
-            }
-    const int row0 = fld ? top + (my & 1) : my * sz, rs = fld ? 2 : 1;
-    for (int e = 0; e < (c ? 2 : 4); e++)
-        if (m[e].a)
-            for (int i = 0; i < sz; i++) {
-                BYTE *p = pl + (row0 + 4 * e * rs) * pitch + mx * sz + i;
-                if (m[e].t[i / (sz / 4)])
-                    (c ? ChromaLine : LumaLine)(p, rs * pitch, m[e].a, m[e].b, m[e].t[i / (sz / 4)]);
-            }
-}
-
-void MbaffApply(BYTE *const pl[3], const int pitch[3])
-{
-    for (int pr = 0; pr < g_mbh / 2; pr++)
+    const int waves = g_mbw + g_mbh / 2 - 1;
+    MJ *out = (MJ *)g_mbJob;
+    static int cur[(120 + 34) * 8];
+    if (!fill)
+        memset(cur, 0, sizeof(cur));
+    else
+        for (int i = 0; i < waves * 8; i++) cur[i] = g_mbFirst[i];
+#define EMIT(kind, j) do { int k_ = w * 8 + (kind); if (fill) out[cur[k_]] = (j); cur[k_]++; } while (0)
+    for (int py = 0; py < g_mbh / 2; py++)
         for (int mx = 0; mx < g_mbw; mx++) {
-            for (int c = 0; c < 3; c++) {           /* vertical edges of the pair, row by row */
-                const int sz = c ? 8 : 16, ne = c ? 2 : 4;
-                for (int Y = pr * 2 * sz; Y < (pr + 1) * 2 * sz; Y++) {
-                    const MbE *m = c ? &g_mvc[(((c - 1) * g_mbh * 8 + Y) * g_mbw + mx) * ne] : &g_mvl[(Y * g_mbw + mx) * ne];
-                    for (int e = 0; e < ne; e++)
-                        if (m[e].a && m[e].t[0])
-                            (c ? ChromaLine : LumaLine)(pl[c] + Y * pitch[c] + mx * sz + 4 * e, 1, m[e].a, m[e].b, m[e].t[0]);
+            const int w = mx + py;
+            for (int Y = py * 32; Y < py * 32 + 32; Y++) {
+                const MbE *m = &g_mvl[(Y * g_mbw + mx) * 4];
+                if (!(m[0].t[0] | m[1].t[0] | m[2].t[0] | m[3].t[0]))
+                    continue;
+                MJ j = { { m[0].a, m[1].a, m[2].a, m[3].a }, { m[0].b, m[1].b, m[2].b, m[3].b },
+                         { m[0].t[0], m[1].t[0], m[2].t[0], m[3].t[0] }, (BYTE)mx, 0, (BYTE)Y, (BYTE)(Y >> 8) };
+                EMIT(0, j);
+            }
+            for (int c = 0; c < 2; c++)
+                for (int Y = py * 16; Y < py * 16 + 16; Y++) {
+                    const MbE *m = &g_mvc[((c * g_mbh * 8 + Y) * g_mbw + mx) * 2];
+                    if (!(m[0].t[0] | m[1].t[0]))
+                        continue;
+                    MJ j = { { m[0].a, m[1].a, m[0].b, m[1].b }, { m[0].t[0], 0, 0, 0 }, { m[1].t[0], 0, 0, 0 },
+                             (BYTE)mx, (BYTE)c, (BYTE)Y, (BYTE)(Y >> 8) };
+                    EMIT(1, j);
+                }
+            for (int b = 0; b < 2; b++) {
+                const int my = 2 * py + b, mb = my * g_mbw + mx, fld = g_field[mb];
+                const MbE *m = &g_mhl[mb * 6];
+                for (int e = 4; e < 6 && !b && !fld; e++)
+                    for (int g = 0; g < 4; g++)
+                        if (m[e].t[g]) {
+                            const int Y = py * 32 + e - 4;
+                            MJ j = { { m[e].a, 0, 0, 0 }, { m[e].b, 0, 0, 0 }, { m[e].t[g], 0, 0, 0 }, (BYTE)mx,
+                                     (BYTE)(g + 4), (BYTE)Y, (BYTE)(Y >> 8) };
+                            EMIT(2, j);
+                        }
+                for (int g = 0; g < 4; g++) {
+                    if (!(m[0].t[g] | m[1].t[g] | m[2].t[g] | m[3].t[g]))
+                        continue;
+                    const int Y = fld ? py * 32 + b : my * 16;
+                    MJ j = { { m[0].a, m[1].a, m[2].a, m[3].a }, { m[0].b, m[1].b, m[2].b, m[3].b },
+                             { m[0].t[g], m[1].t[g], m[2].t[g], m[3].t[g] }, (BYTE)mx, (BYTE)(g + 4 * fld), (BYTE)Y,
+                             (BYTE)(Y >> 8) };
+                    EMIT(4 + 2 * b, j);
+                }
+                for (int c = 0; c < 2; c++) {
+                    const MbE *n = &g_mhc[(c * g_mbs + mb) * 6];
+                    for (int e = 4; e < 6 && !b && !fld; e++)
+                        for (int g = 0; g < 2; g++) {
+                            const BYTE *t = n[e].t + 2 * g;
+                            if (!(t[0] | t[1]))
+                                continue;
+                            const int Y = py * 16 + e - 4;
+                            MJ j = { { n[e].a, 0, n[e].b, 0 }, { t[0], t[0], t[1], t[1] }, { 0, 0, 0, 0 }, (BYTE)mx,
+                                     (BYTE)(g + 2 * c + 4), (BYTE)Y, (BYTE)(Y >> 8) };
+                            EMIT(3, j);
+                        }
+                    for (int g = 0; g < 2; g++) {
+                        const BYTE *t0 = n[0].t + 2 * g, *t1 = n[1].t + 2 * g;
+                        if (!(t0[0] | t0[1] | t1[0] | t1[1]))
+                            continue;
+                        const int Y = fld ? py * 16 + b : my * 8;
+                        MJ j = { { n[0].a, n[1].a, n[0].b, n[1].b }, { t0[0], t0[0], t0[1], t0[1] },
+                                 { t1[0], t1[0], t1[1], t1[1] }, (BYTE)mx, (BYTE)(g + 2 * c + 4 * fld), (BYTE)Y,
+                                 (BYTE)(Y >> 8) };
+                        EMIT(5 + 2 * b, j);
+                    }
                 }
             }
-            for (int b = 0; b < 2; b++)
-                for (int c = 0; c < 3; c++)
-                    MbaffH(pl[c], pitch[c], c, mx, 2 * pr + b);
         }
+#undef EMIT
+    if (!fill) {
+        int n = 0;
+        for (int i = 0; i < waves * 8; i++) {
+            g_mbFirst[i] = n;
+            n += cur[i];
+        }
+        g_mbFirst[waves * 8] = n;
+        return n;
+    }
+    return g_mbFirst[waves * 8];
+}
+
+/* The MBAFF deblocking passes: per pair wave the vertical rows, the twice filtered top edges, the top macroblocks'
+ * horizontal edges, the bottom ones' (each an export of its own: the next reads what it wrote). */
+void MbaffSteps(D3DDevice *d)
+{
+    const int waves = g_mbw + g_mbh / 2 - 1;
+    d->InvalidateGpuCache(g_mbJob, g_mbFirst[waves * 8] * 16, 0);
+    d->SetStreamSource(0, &g_mbVb, 0, 16);
+    for (int w = 0; w < waves; w++)
+        for (int g = 0; g < 4; g++) {
+            const int *f = &g_mbFirst[w * 8 + 2 * g];
+            if (f[2] == f[0])
+                continue;
+            d->BeginExport(0, &g_vb, D3DBEGINEXPORT_VERTEXSHADER);
+            for (int c = 0; c < 2; c++) {
+                if (f[c + 1] == f[c])
+                    continue;
+                float k[4] = { (float)f[c], 0, (float)(c ? g_chromaBase : g_lumaBase), (float)g_cplane };
+                d->SetVertexShaderConstantF(1, k, 1);
+                d->SetVertexShader(g_mbVs[(g ? 2 : 0) + c]);
+                d->DrawPrimitive(D3DPT_POINTLIST, 0, f[c + 1] - f[c]);
+            }
+            d->EndExport(0, &g_vb, 0);
+        }
+    d->SetStreamSource(0, &g_vb, 0, 16);
 }
 
 void CopyIn(uint8_t *const planes[3], const int linesize[3])
@@ -912,14 +940,42 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
 /* Intra job lists from FFmpeg's records. Returns the jobs; *bad counts unsupported macroblocks (I4x4, PCM, modes). */
 /* Intra jobs of macroblocks first .. first + mbs - 1 into g_inTmp from first * 18 (unsorted), each macroblock's
  * last level into g_mbLevel. Neighbours before first are in other slices. Returns the jobs; *maxLevel: the last. */
+/* MBAFF intra levels: the highest level in n rows (from picture row y, step rs) of 4-pixel column cx (luma) or
+ * macroblock column x (chroma), 0 outside the picture or the slice. A pair is in one slice. */
+int RowDep(const Rec *rec, int cx, int y, int n, int rs, int first, int sl)
+{
+    if (cx < 0 || cx >= g_mbw * 4 || y < 0)
+        return 0;
+    const int top = (y >> 5) * 2 * g_mbw + (cx >> 2);
+    if (top < first || rec[top].slice != sl)
+        return 0;
+    int m = 0;
+    for (int i = 0; i < n; i++)
+        if (g_rowL[(y + i * rs) * g_mbw * 4 + cx] > m) m = g_rowL[(y + i * rs) * g_mbw * 4 + cx];
+    return m;
+}
+
+int RowDepC(const Rec *rec, int x, int y, int n, int rs, int first, int sl)
+{
+    if (x < 0 || x >= g_mbw || y < 0)
+        return 0;
+    const int top = (y >> 4) * 2 * g_mbw + x;
+    if (top < first || rec[top].slice != sl)
+        return 0;
+    int m = 0;
+    for (int i = 0; i < n; i++)
+        if (g_rowC[(y + i * rs) * g_mbw + x] > m) m = g_rowC[(y + i * rs) * g_mbw + x];
+    return m;
+}
+
 int IntraRange(int first, int mbs, int *bad, int *maxLevel)
 {
     const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
     int w4 = g_mbw * 4, n = first * 18, maxL = 0, nbad = 0;
     int *cell = g_cell, *cl = g_cell + w4 * g_mbh * 4;
-    /* MBAFF: macroblock pairs in decode order (top, bottom); a block depends on every macroblock of the pairs to the
-     * left, above left, above and above right and on the pair's top macroblock (field and frame pairs read each
-     * other's rows), so the levels there are taken whole (ext). */
+    /* MBAFF: macroblock pairs in decode order (top, bottom). A field macroblock's rows are every second row of the
+     * pair, so the levels go by picture row (g_rowL: luma row x 4-pixel column, g_rowC: chroma row x macroblock):
+     * a block depends on the rows it reads, its own rows to the left and the row above its view. */
     const bool mbaff = ff_h264_gpujob_mbaff && g_field;
     if (mbaff && (first % (2 * g_mbw) || mbs % (2 * g_mbw))) {
         *bad += 1;
@@ -937,6 +993,15 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
         int cx0 = mx * 4, cy0 = my * 4;
         for (int i = 0; i < 16; i++)            /* inter and unsupported macroblocks: level 0 */
             cell[(cy0 + (i >> 2)) * w4 + cx0 + (i & 3)] = 0;
+        const int rs = fld ? 2 : 1, top = (my & ~1) * 16, topc = (my & ~1) * 8;
+#define VY(v) (fld ? top + (my & 1) + 2 * (v) : my * 16 + (v))
+#define VC(v) (fld ? topc + (my & 1) + 2 * (v) : my * 8 + (v))
+        if (mbaff) {
+            for (int v = 0; v < 16; v++)
+                memset(&g_rowL[VY(v) * w4 + cx0], 0, 4 * sizeof(int));
+            for (int v = 0; v < 8; v++)
+                g_rowC[VC(v) * g_mbw + mx] = 0;
+        }
         cl[mb] = 0;
         g_mbLevel[mb] = 0;
         if (!r->intra)
@@ -945,28 +1010,22 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
         const BYTE *q = (const BYTE *)r->mv;
         int sl = r->slice;
         int tl = q[8] << 8 | q[9], tr = q[10] << 8 | q[11];
-        int ext = 0, cext = 0;
-        if (mbaff) {
-            const int y2 = my & ~1, nx[9] = { -1, 0, 1, -1, 0, 1, -1, -1, 0 };
-            const int ny[9] = { y2 - 2, y2 - 2, y2 - 2, y2 - 1, y2 - 1, y2 - 1, y2, y2 + 1, my & 1 ? y2 : -1 };
-            for (int i = 0; i < 9; i++) {
-                int x = mx + nx[i], y = ny[i], nb = y * g_mbw + x;
-                if (x < 0 || x >= g_mbw || y < 0 || nb < first || rec[nb].slice != sl)
-                    continue;
-                if (g_mbLevel[nb] > ext) ext = g_mbLevel[nb];
-                if (cl[nb] > cext) cext = cl[nb];
-            }
-        }
-#define CELL(cx, cy) (mbaff ? (((cx) >> 2) == mx && ((cy) >> 2) == my ? cell[(cy) * w4 + (cx)] : ext) : \
+        int bt = 0;                                 /* MBAFF: the block's first cell row */
+#define CELL(cx, cy) (mbaff ? RowDep(rec, cx, (cy) < bt ? VY(4 * ((cy) - cy0) + 3) : VY(4 * ((cy) - cy0)), \
+                                     (cy) < bt ? 1 : 4, rs, first, sl) : \
                       (cx) < 0 || (cy) < 0 || (cx) >= w4 || ((cy) >> 2) * g_mbw + ((cx) >> 2) < first || \
                       rec[((cy) >> 2) * g_mbw + ((cx) >> 2)].slice != sl ? 0 : cell[(cy) * w4 + (cx)])
 #define DEP(cx, cy) do { int v_ = CELL(cx, cy); if (v_ > L) L = v_; } while (0)
+#define SETROWS(cx, cy, L) do { if (mbaff) for (int i_ = 0; i_ < 4; i_++) \
+                                    g_rowL[VY(4 * ((cy) - cy0) + i_) * w4 + (cx)] = (L); } while (0)
         if (q[0] == 1 && q[1] <= 6) {
             int L = 0;
+            bt = cy0;
             for (int i = -1; i < 4; i++) DEP(cx0 - 1, cy0 + i);
             for (int i = 0; i < 4; i++) DEP(cx0 + i, cy0 - 1);
             L++;
             for (int i = 0; i < 16; i++) cell[(cy0 + (i >> 2)) * w4 + cx0 + (i & 3)] = L;
+            for (int i = 0; i < 16; i++) SETROWS(cx0 + (i & 3), cy0 + (i >> 2), L);
             for (int b = 0; b < 16; b++, n++) {
                 g_inTmp[n].key = L * IN_SHADERS + q[1];
                 short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)(4 * fld) };
@@ -977,10 +1036,12 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             for (int b = 0; b < 4; b++, n++) {
                 int cx = cx0 + (b & 1) * 2, cy = cy0 + (b >> 1) * 2, htl = (tl << (4 * b)) & 0x8000, htr = (tr << (4 * b)) & 0x4000;
                 int L = 0;
+                bt = cy;
                 for (int i = -1; i < 2; i++) DEP(cx - 1, cy + i);
                 for (int i = 0; i < (htr ? 4 : 2); i++) DEP(cx + i, cy - 1);
                 L++;
                 for (int i = 0; i < 4; i++) cell[(cy + (i >> 1)) * w4 + cx + (i & 1)] = L;
+                for (int i = 0; i < 4; i++) SETROWS(cx + (i & 1), cy + (i >> 1), L);
                 g_inTmp[n].key = L * IN_SHADERS + 7 + q[3 + b];
                 short j[4] = { (short)mb, (short)b, (short)((r->coded[0] >> (4 * b)) & 15),
                                (short)((htl ? 1 : 0) + (htr ? 2 : 0) + 4 * fld) };
@@ -997,9 +1058,11 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             for (int b = 0; b < 16; b++, n++) {    /* FFmpeg's order: each block's neighbours come first */
                 int cx = cx0 + (b & 1) + 2 * ((b >> 2) & 1), cy = cy0 + ((b >> 1) & 1) + 2 * (b >> 3);
                 int htr = (tr << b) & 0x8000, L = 0;
+                bt = cy;
                 for (int i = -1; i < 1; i++) DEP(cx - 1, cy + i);
                 for (int i = 0; i < (htr ? 2 : 1); i++) DEP(cx + i, cy - 1);
                 cell[cy * w4 + cx] = ++L;
+                SETROWS(cx, cy, L);
                 g_inTmp[n].key = L * IN_SHADERS + 26 + q[12 + b];
                 short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)((htr ? 1 : 0) + 4 * fld) };
                 memcpy(g_inTmp[n].j, j, sizeof(j));
@@ -1009,16 +1072,28 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             ++nbad;
             continue;
         }
+#undef SETROWS
 #undef DEP
 #undef CELL
         if (q[2] > 6) {
             ++nbad;
             continue;
         }
-        int L = cext, nb[3] = { mx ? mb - 1 : -1, my ? mb - g_mbw : -1, mx && my ? mb - g_mbw - 1 : -1 };
+        int L = 0, nb[3] = { mx ? mb - 1 : -1, my ? mb - g_mbw : -1, mx && my ? mb - g_mbw - 1 : -1 };
         for (int k = 0; k < 3 && !mbaff; k++)
             if (nb[k] >= first && rec[nb[k]].slice == sl && cl[nb[k]] > L) L = cl[nb[k]];
+        if (mbaff) {                                /* chroma: the left column's rows, the row above (and left) */
+            int v = RowDepC(rec, mx - 1, VC(0), 8, rs, first, sl);
+            if (v > L) L = v;
+            v = RowDepC(rec, mx - 1, VC(-1), 1, rs, first, sl);
+            if (v > L) L = v;
+            v = RowDepC(rec, mx, VC(-1), 1, rs, first, sl);
+            if (v > L) L = v;
+        }
         cl[mb] = ++L;
+        if (mbaff)
+            for (int i = 0; i < 8; i++)
+                g_rowC[VC(i) * g_mbw + mx] = L;
         if (L > maxL) maxL = L;
         for (int p = 0; p < 2; p++, n++) {
             g_inTmp[n].key = L * IN_SHADERS + 19 + q[2];
@@ -1028,6 +1103,8 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
         for (int i = n0; i < n; i++)            /* the macroblock's last level */
             if (g_inTmp[i].key / IN_SHADERS > g_mbLevel[mb]) g_mbLevel[mb] = (short)(g_inTmp[i].key / IN_SHADERS);
     }
+#undef VY
+#undef VC
     *bad += nbad;
     *maxLevel = maxL;
     return n - first * 18;
@@ -1153,6 +1230,11 @@ void Release()
 {
     for (int i = 0; i < 16; i++)
         if (g_vs[i]) { g_vs[i]->Release(); g_vs[i] = NULL; }
+    for (int i = 0; i < 4; i++)
+        if (g_mbVs[i]) { g_mbVs[i]->Release(); g_mbVs[i] = NULL; }
+    if (g_mbJob) { XPhysicalFree(g_mbJob); g_mbJob = NULL; }
+    free(g_mbFirst);
+    g_mbFirst = NULL;
     for (int i = 0; i < 7; i++) {
         if (g_mcVs[i]) { g_mcVs[i]->Release(); g_mcVs[i] = NULL; }
         if (g_mcVsF[i]) { g_mcVsF[i]->Release(); g_mcVsF[i] = NULL; }
@@ -1190,7 +1272,8 @@ void Release()
     if (g_mem) { XPhysicalFree(g_mem); g_mem = NULL; }
     if (g_pmem) { XPhysicalFree(g_pmem); g_pmem = NULL; }
     free(g_lj); free(g_cj); free(g_count); free(g_touched);
-    free(g_mvl); free(g_mvc); free(g_mhl); free(g_mhc);
+    free(g_mvl); free(g_mvc); free(g_mhl); free(g_mhc); free(g_rowL); free(g_rowC);
+    g_rowL = g_rowC = NULL;
     g_mvl = g_mvc = g_mhl = g_mhc = NULL;
     g_lj = g_cj = NULL;
     g_touched = NULL;
@@ -1659,11 +1742,13 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_refIdx1 = (BYTE *)calloc(g_mbs, 4);
     g_mv1 = (short *)calloc(g_mbs, 64);
     g_field = (BYTE *)calloc(g_mbs, 1);
+    g_rowL = (int *)calloc(g_mbs * 64, sizeof(int));
+    g_rowC = (int *)calloc(g_mbs * 8, sizeof(int));
     g_mvl = (MbE *)calloc(g_mbs * 16 * 4, sizeof(MbE));
     g_mvc = (MbE *)calloc(2 * g_mbs * 8 * 2, sizeof(MbE));
     g_mhl = (MbE *)calloc(g_mbs * 6, sizeof(MbE));
     g_mhc = (MbE *)calloc(2 * g_mbs * 6, sizeof(MbE));
-    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_field || !g_mvl || !g_mvc || !g_mhl || !g_mhc || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
+    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_field || !g_rowL || !g_rowC || !g_mvl || !g_mvc || !g_mhl || !g_mhc || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
         Release();
         return false;
     }
@@ -1704,6 +1789,9 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     bool ok = g_decl && g_ps;
     for (int i = 0; i < 16; i++)
         ok = SUCCEEDED(d->CreateVertexShader(vs[i], &g_vs[i])) && ok;
+    const DWORD *mbvs[4] = { g_vs_db_mbaff_lv, g_vs_db_mbaff_cv, g_vs_db_mbaff_lh, g_vs_db_mbaff_ch };
+    for (int i = 0; i < 4; i++)
+        ok = SUCCEEDED(d->CreateVertexShader(mbvs[i], &g_mbVs[i])) && ok;
     const DWORD *mvs[7] = { g_vs_dec_mc_luma0, g_vs_dec_mc_luma1, g_vs_dec_mc_luma2, g_vs_dec_mc_luma3, g_vs_dec_mc_luma4,
                             g_vs_dec_mc_luma5, g_vs_dec_mc_chroma };
     const DWORD *mvsF[7] = { g_vs_dec_mc_luma0_f, g_vs_dec_mc_luma1_f, g_vs_dec_mc_luma2_f, g_vs_dec_mc_luma3_f, g_vs_dec_mc_luma4_f, g_vs_dec_mc_luma5_f, g_vs_dec_mc_chroma_f };
@@ -1846,6 +1934,30 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
     if (!g_gpuEdges && !t->luma_jobs && !t->chroma_jobs)
         return true;
     bool full = g_full && g_resMem && g_gpuEdges;
+    bool mbDb = false;
+    if (g_mbaffDb) {                        /* MBAFF: the recorded edges -> job lists, the tables cleared */
+        const int waves = g_mbw + g_mbh / 2 - 1, max = 56 * g_mbs;
+        if (!g_mbJob) {
+            g_mbJob = (BYTE *)XPhysicalAlloc(max * 16, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES);
+            g_mbFirst = (int *)malloc((waves * 8 + 1) * sizeof(int));
+            if (g_mbJob) {
+                XGSetVertexBufferHeader(max * 16, 0, 0, 0, &g_mbVb);
+                XGOffsetResourceAddress(&g_mbVb, g_mbJob);
+            }
+        }
+        if (g_mbJob && g_mbFirst && MbaffBuild(false) <= max) {
+            FlushLines(g_mbJob, MbaffBuild(true) * 16);
+            __sync();
+            mbDb = true;
+        }
+        memset(g_mvl, 0, g_mbs * 16 * 4 * sizeof(MbE));
+        memset(g_mvc, 0, 2 * g_mbs * 8 * 2 * sizeof(MbE));
+        memset(g_mhl, 0, g_mbs * 6 * sizeof(MbE));
+        memset(g_mhc, 0, 2 * g_mbs * 6 * sizeof(MbE));
+        g_mbaffDb = false;
+        if (!mbDb)
+            t->in_bad++;                    /* no memory: the picture is not built */
+    }
     if (!full)
         CopyIn(planes, linesize);
     LARGE_INTEGER t2 = Now();
@@ -1920,30 +2032,16 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
     t->steps = g_gpuEdges ? StepsFixed(d, g_resMem && !(gpu_deblock_test & 3)) : Steps(d);
     t->stage_ms[2] = Stage(d, &ts);
     D3D__NoExtraVerticesInEndExport = FALSE;      /* the CPU reads the planes: the export must be complete at the fence */
-    Copy(d, false, g_gpuEdges ? g_mbh - 2 : 0);  /* StepsFixed copied the rows above */
+    if (mbDb)
+        MbaffSteps(d);
+    Copy(d, false, mbDb ? 0 : g_gpuEdges ? g_mbh - 2 : 0);  /* StepsFixed copied the rows above */
     t->stage_ms[3] = Stage(d, &ts);
     EndPasses(d, colorWrite);
     DWORD fence = d->InsertFence();
     gfx_end();
     g_setFence[g_bufSet] = fence;
-    if (!full || gpu_deblock_test || g_mbaffDb)    /* full decoding: the display and the next passes follow on the GPU */
+    if (!full || gpu_deblock_test)          /* full decoding: the display and the next passes follow on the GPU */
         D3DDevice_BlockOnFence(fence);
-    if (g_mbaffDb) {                        /* shortcut: MBAFF edges on the CPU (model of the GPU passes to come) */
-        uint8_t *pl[3];
-        int pitch[3];
-        void *tex[3];
-        gpu_deblock_planes(g_cur, pl, pitch, tex);
-        for (int k = 0; k < 3; k++)
-            Invalidate(pl[k], pitch[k] * (k ? g_h / 2 : g_h));
-        MbaffApply(pl, pitch);
-        for (int k = 0; k < 3; k++)
-            Flush(pl[k], pitch[k] * (k ? g_h / 2 : g_h));
-        memset(g_mvl, 0, g_mbs * 16 * 4 * sizeof(MbE));
-        memset(g_mvc, 0, 2 * g_mbs * 8 * 2 * sizeof(MbE));
-        memset(g_mhl, 0, g_mbs * 6 * sizeof(MbE));
-        memset(g_mhc, 0, 2 * g_mbs * 6 * sizeof(MbE));
-        g_mbaffDb = false;
-    }
     LARGE_INTEGER t3 = Now();
     if (!full)
         CopyOut(planes, linesize);

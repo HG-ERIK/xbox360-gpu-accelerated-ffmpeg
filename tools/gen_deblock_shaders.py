@@ -329,6 +329,67 @@ def chroma_v_rows():
     return s
 
 
+# MBAFF deblocking: jobs with their own position (16 bytes, position3 = (Y high, Y low, z, x) as fetched, Y = picture
+# row), built by the CPU per pair wave from FFmpeg's recorded edges. Vertical: one job per pixel row. Horizontal: one
+# job per macroblock and 4-pixel column group over the 16 (chroma 8) rows of a view: row k of the view is picture row
+# Y + rs * k (a field macroblock: rs 2), k < 0 the rows above it.
+MB_POS = ("  float jn = index + W.x;\n  float4 jP;\n  asm { vfetch jP, jn, position3 };\n"
+          "  float Y = jP.x * 256 + jP.y, mx = jP.w;\n")
+
+
+def mbaff_luma_v():
+    """luma_v_rows with the job's own row: W = (first job, -, luma tile base, -)."""
+    s = luma_v_rows()
+    old = s[s.index("  float jq = floor"):s.index("  float adL")]
+    return s.replace(old, MB_POS + "  float my = floor( Y / 16 );\n"
+                     "  float own = W.z + ( ( mx + my ) * 68 + my ) * 64 + Y - 16 * my;\n")
+
+
+def mbaff_chroma_v():
+    """chroma_v_rows with the job's own row (job z: plane): W = (first job, -, chroma tile base, V - U)."""
+    s = chroma_v_rows()
+    old = s[s.index("  float jq = floor"):s.index("  float4 pxA")]
+    s = s.replace(old, MB_POS + "  float my = floor( Y / 8 ), r = 0;\n"
+                  "  float mb = W.z + jP.z * W.w + ( ( mx + my ) * 68 + my ) * 16;\n"
+                  "  float adB = mb + Y - 8 * my, adA = adB - 1080, adC = adB + 8;\n")
+    return s.replace("  float4 pxA, pxB, pxC, jA, jB, jT;\n", "  float4 pxA, pxB, pxC, jA, jB, jT;\n", 1)
+
+
+def mbaff_h(chroma):
+    """Horizontal edges over a view. Luma: job z = column group + 4 (rs - 1), view rows -4..15, edge 0 strong when
+    its tc is 255. Chroma: z = column group + 2 plane + 4 (rs - 1), rows -2..7, per-lane tc (jB edge 0, jT edge 4)."""
+    head = open(os.path.join(OUT, "db_chroma_h.hlsl" if chroma else "db_luma_h.hlsl")).read()
+    head = head[:head.index("[maxtempreg") if "[maxtempreg" in head else head.index("void main")]
+    s = head + "[maxtempreg(64)]\nvoid main( int index : INDEX )\n{\n" + MB_POS
+    s += ("  float4 jA, jB, jT;\n  asm { vfetch jA, jn, position0\n vfetch jB, jn, position1\n"
+          " vfetch jT, jn, position2 };\n"
+          "  float rb = floor( jP.z / 4 ), g = jP.z - 4 * rb, rs = rb + 1;\n")
+    ks = range(-2, 8) if chroma else range(-4, 16)
+    if chroma:
+        s += "  float plane = floor( g / 2 ), sub = g - 2 * plane, base = W.z + plane * W.w + sub * 8;\n"
+    else:
+        s += "  float base = W.z + g * 16;\n"
+    nm = lambda k: "w%s%d" % ("m" if k < 0 else "", abs(k))
+    for k in ks:
+        n = nm(k)
+        sz, el = (8, 16) if chroma else (16, 64)
+        s += "  float y_%s = Y + rs * %d, t_%s = floor( y_%s / %d );\n" % (n, k, n, n, sz)
+        s += "  float a_%s = base + ( ( mx + t_%s ) * 68 + t_%s ) * %d + y_%s - %d * t_%s;\n" % (n, n, n, el, n, sz, n)
+        s += "  float4 %s;\n  asm { vfetch %s, a_%s, texcoord0 };\n" % (n, n, n)
+    if chroma:
+        s += "  CEdge( wm2, wm1, w0, w1, jA.w, jA.y, jB );\n  CEdge( w2, w3, w4, w5, jA.z, jA.x, jT );\n"
+        out, top = [0, 3, 4], [-1]
+    else:
+        s += ("  if ( jT.w > 254.5 ) {\n    EdgeS( wm4, wm3, wm2, wm1, w0, w1, w2, w3, jA.w, jB.w );\n  } else {\n"
+              "    EdgeN( wm3, wm2, wm1, w0, w1, w2, jA.w, jB.w, jT.w );\n  }\n"
+              "  EdgeN( w1, w2, w3, w4, w5, w6, jA.z, jB.z, jT.z );\n"
+              "  EdgeN( w5, w6, w7, w8, w9, w10, jA.y, jB.y, jT.y );\n"
+              "  EdgeN( w9, w10, w11, w12, w13, w14, jA.x, jB.x, jT.x );\n")
+        out, top = list(range(0, 15)), [-3, -2, -1]
+    ex = lambda k: "  asm { alloc export=1\n mad eA, a_%s, K01, ExportBase\n mov eM0, %s\n };\n" % (nm(k), nm(k))
+    s += "  if ( jA.w > 0 )\n  {\n" + "".join(ex(k) for k in top) + "  }\n"     # rows above: only with edge 0
+    return s + "".join(ex(k) for k in out) + "}\n"
+
 
 def main():
     derived = {"db_luma_vm": fixed("db_luma_v", ("EdgeN( col1, col2, col3, col4, col5, col6, jA.w, jB.w, jT.w );",
@@ -338,7 +399,9 @@ def main():
                "db_chroma_vm": fixed("db_chroma_v"), "db_chroma_hm": fixed("db_chroma_h")}
     shaders = {"gd_tile_luma": luma(True), "gd_detile_luma": luma(False),
                "gd_tile_chroma": chroma(True), "gd_detile_chroma": chroma(False),
-               "db_edges_v": edges(0), "db_edges_h": edges(1), "db_luma_vr": luma_v_rows(), "db_chroma_vr": chroma_v_rows()}
+               "db_edges_v": edges(0), "db_edges_h": edges(1), "db_luma_vr": luma_v_rows(), "db_chroma_vr": chroma_v_rows(),
+               "db_mbaff_lv": mbaff_luma_v(), "db_mbaff_cv": mbaff_chroma_v(), "db_mbaff_lh": mbaff_h(False),
+               "db_mbaff_ch": mbaff_h(True)}
     shaders.update(derived)
     for name, src in shaders.items():
         with open(os.path.join(OUT, name + ".hlsl"), "w", newline="\n") as f:
