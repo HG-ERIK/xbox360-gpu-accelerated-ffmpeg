@@ -36,6 +36,11 @@ The max is always the first picture: the GPU decoder opens inside that call.
   encodes MBAFF only, Quick Sync does not start on the Dell): needs the conformance streams. MBAFF on the GPU is a
   large job (macroblock-pair tiles, field motion compensation and intra neighbours, MBAFF deblocking).
 - 1080p60: not real time (the CPU parse is the limit).
+- CABAC decode speed: 720p P game clip, per picture, summed over the slice threads: macroblock decode 26.8 ms (of
+  it the residual 17.6), GPU job fill 6.3; one slice alone takes 7.9 of the 9.8 ms. The bin decoder is already
+  branchless and keeps its state in registers; its cost is the chain of dependent table loads per bin. Tried, no
+  gain: cntlzw for the renormalisation (slower), 5 slice threads (slower), the greater-than-1 loop's context in
+  a register (same). Bitstream prefetch: the stream is a few hundred cache lines per picture, too few to matter.
 - Sub-8x8 motion partitions (4x4, 4x8, 8x4): the GPU path reports them as unsupported.
 
 ## Next steps
