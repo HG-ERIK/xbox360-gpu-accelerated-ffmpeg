@@ -34,7 +34,18 @@ The max is always the first picture: the GPU decoder opens inside that call.
 - Interlaced on the GPU: not done. Interlaced streams (frame_mbs_only_flag 0) decode in software: get_format
   does not offer AV_PIX_FMT_X360 (checked with a 1080i MBAFF clip). PAFF test clips cannot be made locally (x264
   encodes MBAFF only, Quick Sync does not start on the Dell): needs the conformance streams. MBAFF on the GPU is a
-  large job (macroblock-pair tiles, field motion compensation and intra neighbours, MBAFF deblocking).
+  large job: in the local 1080i x264 clip 35% of the macroblocks are field macroblocks, mixed with frame pairs in
+  the same picture, so every GPU stage changes. Milestones, each checked against FFmpeg software:
+  1. Job and tile layout for macroblock pairs (a field macroblock covers every second row of the pair), IDCT
+     into that layout.
+  2. Motion compensation from reference fields (parity from the reference index, field vector units, chroma
+     offset for the opposite parity).
+  3. Intra prediction with the MBAFF neighbour rules (pair decode order, frame/field neighbour pairs) and the
+     dependency levels for it.
+  4. MBAFF deblocking: mixed frame/field edges, the 8-segment left edge, field rows inside field macroblocks,
+     and the vector masks per field.
+  Only the whole set gives a picture to compare, so the first bit-exact result comes after step 4; the GPU MC
+  check mode (gpu_deblock_test bit 2) can check steps 1-2 on their own.
 - 1080p60: not real time (the CPU parse is the limit).
 - CABAC decode speed: 720p P game clip, per picture, summed over the slice threads: macroblock decode 26.8 ms (of
   it the residual 17.6), GPU job fill 6.3; one slice alone takes 7.9 of the 9.8 ms. The bin decoder is already
