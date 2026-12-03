@@ -29,11 +29,14 @@ The max is always the first picture: the GPU decoder opens inside that call.
 
 ## Conformance (ITU-T H.264.1 bitstreams, AVCv1 and FRExt, 8-bit)
 
-167 streams through bench list mode (one FFmpeg reference run, one GPU check run each), 0 errors.
-106 decode fully on the GPU and bit-exact. One mismatch: MR9_BT_B (MBAFF, one-slice I picture, deblocked edges in
-the last macroblock column; the count changes from run to run). The rest stop at the first picture the GPU path does
-not build: field pictures (PAFF) 41, intra PCM or other unsupported cases 12, other slice cases 6, monochrome 2.
-Those streams are tested only up to that picture. The streams are not in the repo.
+167 streams through bench list mode (one FFmpeg reference run, one GPU check run each): 0 mismatches, 0 errors.
+106 decode fully on the GPU. The rest stop at the first picture the GPU path does not build: field pictures (PAFF)
+41, intra PCM or other unsupported cases 12, other slice cases 6, monochrome 2. Those streams are tested only up to
+that picture. The streams are not in the repo.
+
+MR9_BT_B (MBAFF) differed from run to run in its deblocked edges: the MBAFF deblock job list is one buffer, and
+the next picture's CPU refilled it while the GPU still read it. The refill now waits for the fence of the picture
+that used it last.
 
 Sub-8x8 motion partitions (4x4, 4x8, 8x4, and direct with direct_8x8_inference off) are built on the GPU: a
 quadrant with more than one vector gets one luma job per 4x4 block, sorted by fraction class (per-class shaders;
@@ -84,5 +87,4 @@ mc_part does.
 1. Software fallback inside FFmpeg (today the app reopens a plain decoder on AVERROR_PATCHWELCOME): on an
    unsupported slice header, copy the reference pictures from the GPU planes into FFmpeg's buffers and continue
    in software.
-2. The MR9_BT_B mismatch (MBAFF deblocking).
-3. Field pictures (PAFF) on the GPU.
+2. Field pictures (PAFF) on the GPU.

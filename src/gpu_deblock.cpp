@@ -399,6 +399,7 @@ struct MJ { BYTE a[4], b[4], t[4], x, z, ylo, yhi; };
 BYTE *g_mbJob;
 IDirect3DVertexBuffer9 g_mbVb;
 int *g_mbFirst;                     /* [waves * 8 + 1] */
+DWORD g_mbFence;                    /* the last picture that read g_mbJob (one buffer: refilled only after it) */
 
 void MbaffHook(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc)
 {
@@ -1403,6 +1404,7 @@ void Release()
     for (int i = 0; i < 4; i++)
         if (g_mbVs[i]) { g_mbVs[i]->Release(); g_mbVs[i] = NULL; }
     if (g_mbJob) { XPhysicalFree(g_mbJob); g_mbJob = NULL; }
+    g_mbFence = 0;
     free(g_mbFirst);
     g_mbFirst = NULL;
     for (int i = 0; i < 14; i++) {
@@ -2121,6 +2123,8 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
                 XGOffsetResourceAddress(&g_mbVb, g_mbJob);
             }
         }
+        if (g_mbFence)
+            D3DDevice_BlockOnFence(g_mbFence);
         if (g_mbJob && g_mbFirst && MbaffBuild(false) <= max) {
             FlushLines(g_mbJob, MbaffBuild(true) * 16);
             __sync();
@@ -2218,6 +2222,8 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
     DWORD fence = d->InsertFence();
     gfx_end();
     g_setFence[g_bufSet] = fence;
+    if (mbDb)
+        g_mbFence = fence;
     if (!full || gpu_deblock_test)          /* full decoding: the display and the next passes follow on the GPU */
         D3DDevice_BlockOnFence(fence);
     LARGE_INTEGER t3 = Now();
