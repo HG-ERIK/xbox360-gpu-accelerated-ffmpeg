@@ -31,21 +31,26 @@ The max is always the first picture: the GPU decoder opens inside that call.
 
 - Long-term references and explicit weighted B: implemented, not tested (x264 cannot make such clips; needs the
   conformance bitstreams).
-- Interlaced on the GPU: not done. Interlaced streams (frame_mbs_only_flag 0) decode in software: get_format
-  does not offer AV_PIX_FMT_X360 (checked with a 1080i MBAFF clip). PAFF test clips cannot be made locally (x264
-  encodes MBAFF only, Quick Sync does not start on the Dell): needs the conformance streams. MBAFF on the GPU is a
-  large job: in the local 1080i x264 clip 35% of the macroblocks are field macroblocks, mixed with frame pairs in
-  the same picture, so every GPU stage changes. Milestones, each checked against FFmpeg software:
-  1. Job and tile layout for macroblock pairs (a field macroblock covers every second row of the pair), IDCT
-     into that layout.
-  2. Motion compensation from reference fields (parity from the reference index, field vector units, chroma
-     offset for the opposite parity).
-  3. Intra prediction with the MBAFF neighbour rules (pair decode order, frame/field neighbour pairs) and the
-     dependency levels for it.
-  4. MBAFF deblocking: mixed frame/field edges, the 8-segment left edge, field rows inside field macroblocks,
-     and the vector masks per field.
-  Only the whole set gives a picture to compare, so the first bit-exact result comes after step 4; the GPU MC
-  check mode (gpu_deblock_test bit 2) can check steps 1-2 on their own.
+- Interlaced on the GPU: MBAFF without deblocking is done; field pictures (PAFF), MBAFF with deblocking and MBAFF
+  slices that do not start a macroblock pair row are still reported as unsupported (software decode). PAFF test
+  clips cannot be made locally (x264 encodes MBAFF only, Quick Sync does not start on the Dell): needs the
+  conformance streams. MBAFF milestones, checked against FFmpeg software on 1080i x264 clips (35% field
+  macroblocks, made with tinterlace from a progressive clip, deblocking off):
+  1. Intra, tile layout for macroblock pairs: done (I clip bit-exact).
+  2. Motion compensation from reference fields: done (P clip bit-exact).
+  3. B pictures (field implicit weights): done (B clip bit-exact, all 1088 rows).
+  4. MBAFF deblocking: next. Plan: FFmpeg's loop filter computes the edges on the CPU (it has every MBAFF rule)
+     and records them through ff_h264_deblock_hook with the row stride; vertical edges as one job per pixel row
+     (the mixed left edge changes per row), horizontal edges per macroblock with a field macroblock seen as 16
+     rows of its parity, plus the frame macroblock under a field pair whose top edge FFmpeg filters twice in field
+     mode. Order per pair diagonal: all vertical edges of the pair, then the top macroblock's horizontal edges,
+     then the bottom one's. First as a C model on the GPU output (bit-exact check of the job model), then the
+     shaders.
+  The MBAFF parse is serial on the local clips (one slice per picture): 70-124 ms per 1080i picture.
+- Progressive clips got 0.4-0.9 ms slower per picture with MBAFF stage 1 (g720 12.27 -> 12.73, hd30_15m 24.91 ->
+  25.82; bisected: most of it in stage 1). The CPU parse time is what grew. Not the intra job loop (a template
+  without the MBAFF branches: same), not the field byte store in gpujob_fill (moved last: same), not the shaders
+  (plain variants made byte-identical to the old ones: same). Stopped after these three tries; cause open.
 - 1080p60: not real time (the CPU parse is the limit).
 - CABAC decode speed: 720p P game clip, per picture, summed over the slice threads: macroblock decode 26.8 ms (of
   it the residual 17.6), GPU job fill 6.3; one slice alone takes 7.9 of the 9.8 ms. The bin decoder is already
