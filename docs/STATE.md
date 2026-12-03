@@ -34,7 +34,8 @@ The max is always the first picture: the GPU decoder opens inside that call.
 - Interlaced on the GPU: MBAFF is done (intra, field MC, B, deblocking), bit-exact on 1080i x264 clips (35% field
   macroblocks, made with tinterlace from a progressive clip): I, P, B without deblocking (one slice) and two clips
   with deblocking (5 slices). Field pictures (PAFF) and MBAFF slices that do not start a macroblock pair row are
-  still reported as unsupported (software decode). PAFF test clips cannot be made locally (x264 encodes MBAFF
+  still reported as unsupported (software decode). Off by default (the stream decodes in software, as it is
+  faster there): the app turns it on with x360hw_allow_interlaced(1) before the decoder opens; the bench does. PAFF test clips cannot be made locally (x264 encodes MBAFF
   only, Quick Sync does not start on the Dell): needs the conformance streams.
   MBAFF deblocking: FFmpeg's loop filter runs in the parse (it has every MBAFF rule) and records the edges through
   ff_h264_deblock_mbaff with the row stride; slices after the first record their first pair row again at the end.
@@ -49,6 +50,11 @@ The max is always the first picture: the GPU decoder opens inside that call.
   25.82; bisected: most of it in stage 1). The CPU parse time is what grew. Not the intra job loop (a template
   without the MBAFF branches: same), not the field byte store in gpujob_fill (moved last: same), not the shaders
   (plain variants made byte-identical to the old ones: same). Stopped after these three tries; cause open.
+  Code layout (map files of f2c1718 and now): the hot parse functions have the same size (decode_mb_cabac, the
+  residual and cache fill functions; gpujob_fill +48 bytes); only their addresses moved (the loop filter grew 15 KB).
+  The same code linked in another order runs 12.72 ms instead of 12.46 on g720: the hot parse code (about 50 KB) is
+  larger than the 32 KB instruction cache, so the layout alone moves the time by about 0.25 ms. Packing it into one
+  section (#pragma code_seg, also hottest first) gave 12.68 and 12.57: no gain, not kept.
 - 1080p60: not real time (the CPU parse is the limit).
 - CABAC decode speed: 720p P game clip, per picture, summed over the slice threads: macroblock decode 26.8 ms (of
   it the residual 17.6), GPU job fill 6.3; one slice alone takes 7.9 of the 9.8 ms. The bin decoder is already
