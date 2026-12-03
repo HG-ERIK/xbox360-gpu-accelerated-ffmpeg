@@ -101,6 +101,9 @@ static const uint8_t tc0_table[52*3][4] = {
  * unfiltered. kind: 0 luma vertical edge, 1 luma horizontal, 2 chroma vertical, 3 chroma horizontal, -1 forget
  * the macroblock whose luma origin is pix. tc is NULL for the strong (bS 4) filter. */
 void (*ff_h264_deblock_hook)(int kind, const uint8_t *pix, int alpha, int beta, const int8_t *tc) = NULL;
+/* MBAFF pictures: the same with the row stride; kinds 4 / 5: the 8 luma / 4 chroma rows of the mixed left edge
+ * (filter_mb_mbaff_edgev / edgecv), tc per 2 rows / per row. */
+void (*ff_h264_deblock_mbaff)(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc) = NULL;
 
 /* intra: 0 if this loopfilter call is guaranteed to be inter (bS < 4), 1 if it might be intra (bS == 4) */
 static av_always_inline void filter_mb_edgev(uint8_t *pix, int stride,
@@ -119,11 +122,13 @@ static av_always_inline void filter_mb_edgev(uint8_t *pix, int stride,
         tc[1] = tc0_table[index_a][bS[1]];
         tc[2] = tc0_table[index_a][bS[2]];
         tc[3] = tc0_table[index_a][bS[3]];
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(0, pix, alpha, beta, tc);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(0, pix, stride, alpha, beta, tc);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(0, pix, alpha, beta, tc);
         else
             h->h264dsp.h264_h_loop_filter_luma(pix, stride, alpha, beta, tc);
     } else {
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(0, pix, alpha, beta, NULL);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(0, pix, stride, alpha, beta, NULL);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(0, pix, alpha, beta, NULL);
         else
             h->h264dsp.h264_h_loop_filter_luma_intra(pix, stride, alpha, beta);
     }
@@ -145,11 +150,13 @@ static av_always_inline void filter_mb_edgecv(uint8_t *pix, int stride,
         tc[1] = tc0_table[index_a][bS[1]]+1;
         tc[2] = tc0_table[index_a][bS[2]]+1;
         tc[3] = tc0_table[index_a][bS[3]]+1;
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(2, pix, alpha, beta, tc);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(2, pix, stride, alpha, beta, tc);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(2, pix, alpha, beta, tc);
         else
             h->h264dsp.h264_h_loop_filter_chroma(pix, stride, alpha, beta, tc);
     } else {
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(2, pix, alpha, beta, NULL);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(2, pix, stride, alpha, beta, NULL);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(2, pix, alpha, beta, NULL);
         else
             h->h264dsp.h264_h_loop_filter_chroma_intra(pix, stride, alpha, beta);
     }
@@ -172,8 +179,12 @@ static av_always_inline void filter_mb_mbaff_edgev(H264Context *h, uint8_t *pix,
         tc[1] = tc0_table[index_a][bS[1*bsi]];
         tc[2] = tc0_table[index_a][bS[2*bsi]];
         tc[3] = tc0_table[index_a][bS[3*bsi]];
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(4, pix, stride, alpha, beta, tc);
+        else
         h->h264dsp.h264_h_loop_filter_luma_mbaff(pix, stride, alpha, beta, tc);
     } else {
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(4, pix, stride, alpha, beta, NULL);
+        else
         h->h264dsp.h264_h_loop_filter_luma_mbaff_intra(pix, stride, alpha, beta);
     }
 }
@@ -195,8 +206,12 @@ static av_always_inline void filter_mb_mbaff_edgecv(H264Context *h,
         tc[1] = tc0_table[index_a][bS[1*bsi]] + 1;
         tc[2] = tc0_table[index_a][bS[2*bsi]] + 1;
         tc[3] = tc0_table[index_a][bS[3*bsi]] + 1;
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(5, pix, stride, alpha, beta, tc);
+        else
         h->h264dsp.h264_h_loop_filter_chroma_mbaff(pix, stride, alpha, beta, tc);
     } else {
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(5, pix, stride, alpha, beta, NULL);
+        else
         h->h264dsp.h264_h_loop_filter_chroma_mbaff_intra(pix, stride, alpha, beta);
     }
 }
@@ -217,11 +232,13 @@ static av_always_inline void filter_mb_edgeh(uint8_t *pix, int stride,
         tc[1] = tc0_table[index_a][bS[1]];
         tc[2] = tc0_table[index_a][bS[2]];
         tc[3] = tc0_table[index_a][bS[3]];
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(1, pix, alpha, beta, tc);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(1, pix, stride, alpha, beta, tc);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(1, pix, alpha, beta, tc);
         else
             h->h264dsp.h264_v_loop_filter_luma(pix, stride, alpha, beta, tc);
     } else {
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(1, pix, alpha, beta, NULL);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(1, pix, stride, alpha, beta, NULL);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(1, pix, alpha, beta, NULL);
         else
             h->h264dsp.h264_v_loop_filter_luma_intra(pix, stride, alpha, beta);
     }
@@ -243,11 +260,13 @@ static av_always_inline void filter_mb_edgech(uint8_t *pix, int stride,
         tc[1] = tc0_table[index_a][bS[1]]+1;
         tc[2] = tc0_table[index_a][bS[2]]+1;
         tc[3] = tc0_table[index_a][bS[3]]+1;
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(3, pix, alpha, beta, tc);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(3, pix, stride, alpha, beta, tc);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(3, pix, alpha, beta, tc);
         else
             h->h264dsp.h264_v_loop_filter_chroma(pix, stride, alpha, beta, tc);
     } else {
-        if (ff_h264_deblock_hook) ff_h264_deblock_hook(3, pix, alpha, beta, NULL);
+        if (ff_h264_deblock_mbaff) ff_h264_deblock_mbaff(3, pix, stride, alpha, beta, NULL);
+        else if (ff_h264_deblock_hook) ff_h264_deblock_hook(3, pix, alpha, beta, NULL);
         else
             h->h264dsp.h264_v_loop_filter_chroma_intra(pix, stride, alpha, beta);
     }

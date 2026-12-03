@@ -3223,6 +3223,7 @@ static enum AVPixelFormat non_j_pixfmt(enum AVPixelFormat a)
  * @return 0 if okay, <0 if an error occurred, 1 if decoding must not be multithreaded
  */
 extern void (*ff_h264_deblock_hook)(int kind, const uint8_t *pix, int alpha, int beta, const int8_t *tc);
+extern void (*ff_h264_deblock_mbaff)(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc);
 typedef struct GpuDeblockSlice { int first_mb, alpha, beta, qp_thresh, filter; } GpuDeblockSlice;
 static GpuDeblockSlice gpu_deblock_slice[MAX_SLICES];
 
@@ -3857,8 +3858,12 @@ static int decode_slice_header(H264Context *h, H264Context *h0)
         (h->avctx->skip_loop_filter >= AVDISCARD_NONREF &&
          h->nal_ref_idc == 0))
         h->deblocking_filter = 0;
+    if (FRAME_MBAFF && ff_h264_gpujob_mode && ff_h264_deblock_mbaff) {
+        h->deblocking_filter = h->gpujob_filter;    /* FFmpeg's loop filter records the edges */
+        h->gpujob_filter     = 0;                   /* the GPU edge pass has no MBAFF rules */
+    }
 
-    if (h->deblocking_filter == 1 && h0->max_contexts > 1 && !ff_h264_deblock_hook) {
+    if (h->deblocking_filter == 1 && h0->max_contexts > 1 && !ff_h264_deblock_hook && !ff_h264_deblock_mbaff) {
         if (h->avctx->flags2 & CODEC_FLAG2_FAST) {
             /* Cheat slightly for speed:
              * Do not bother to deblock across slices. */
@@ -3938,7 +3943,7 @@ static int decode_slice_header(H264Context *h, H264Context *h0)
                              (h->ref_list[j][i].f.reference & 3);
     }
 
-    if (ff_h264_deblock_hook) {
+    if (ff_h264_deblock_hook || ff_h264_deblock_mbaff) {
         GpuDeblockSlice *gs = &gpu_deblock_slice[h->slice_num & (MAX_SLICES - 1)];
         gs->first_mb  = h->resync_mb_x + (h->resync_mb_y >> FIELD_OR_MBAFF_PICTURE) * h->mb_width;
         gs->alpha     = h->slice_alpha_c0_offset;
@@ -4312,12 +4317,12 @@ static void gpu_deblock_fixup(H264Context *h)
     const int filter = h->deblocking_filter, slice_num = h->slice_num, list_count = h->list_count;
     const int mb_x = h->mb_x, mb_y = h->mb_y;
 
-    if (FRAME_MBAFF || h->picture_structure != PICT_FRAME)
+    if (h->picture_structure != PICT_FRAME || (FRAME_MBAFF ? !ff_h264_deblock_mbaff : !ff_h264_deblock_hook))
         return;
-    for (s = 2; s <= n; s++) {
+    for (s = 2; s <= n; s++) {          /* MBAFF: first_mb and i count macroblock pairs, y is the pair's top row */
         int first = gpu_deblock_slice[s].first_mb;
-        for (i = first; i <= first + h->mb_width && i < h->mb_num; i++) {
-            int x = i % h->mb_width, y = i / h->mb_width, sn = h->slice_table[x + y * h->mb_stride];
+        for (i = first; i <= first + h->mb_width && i < h->mb_num >> FRAME_MBAFF; i++) {
+            int x = i % h->mb_width, y = i / h->mb_width << FRAME_MBAFF, sn = h->slice_table[x + y * h->mb_stride];
             const GpuDeblockSlice *gs = &gpu_deblock_slice[sn & (MAX_SLICES - 1)];
             if (sn == 0xFFFF)
                 continue;
@@ -4325,7 +4330,10 @@ static void gpu_deblock_fixup(H264Context *h)
             h->slice_beta_offset     = gs->beta;
             h->qp_thresh             = gs->qp_thresh;
             h->deblocking_filter     = gs->filter;
-            ff_h264_deblock_hook(-1, h->cur_pic.f.data[0] + y * 16 * h->linesize + x * 16, 0, 0, NULL);
+            if (FRAME_MBAFF)
+                ff_h264_deblock_mbaff(-1, h->cur_pic.f.data[0] + y * 16 * h->linesize + x * 16, 0, 0, 0, NULL);
+            else
+                ff_h264_deblock_hook(-1, h->cur_pic.f.data[0] + y * 16 * h->linesize + x * 16, 0, 0, NULL);
             h->mb_y = y;
             loop_filter(h, x, x + 1);
         }
@@ -4935,9 +4943,9 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
             bad |= GJ_B_SLICE;
         if ((h->use_weight || h->use_weight_chroma) && !ff_h264_gpujob_sets)
             bad |= GJ_WEIGHTED;
-        /* MBAFF so far: slices without deblocking that start a macroblock pair row */
-        if (FIELD_PICTURE || (FRAME_MBAFF && (h->deblocking_filter ||
-                                              h->mb_x || !ff_h264_gpujob_field)))
+        /* MBAFF: slices that start a macroblock pair row; deblocking recorded by ff_h264_deblock_mbaff */
+        if (FIELD_PICTURE || (FRAME_MBAFF && (h->mb_x || !ff_h264_gpujob_field ||
+                                              (h->deblocking_filter && !ff_h264_deblock_mbaff))))
             bad |= GJ_FIELD;
         ff_h264_gpujob_mbaff = FRAME_MBAFF;
         if (h->sps.chroma_format_idc != 1 || h->sps.bit_depth_luma != 8)
@@ -5672,7 +5680,8 @@ again:
     }
     if (context_count && execute_decode_slices(h, context_count) < 0)
         damaged_slice = 1;
-    if (ff_h264_deblock_hook && !parse_extradata && h->cur_pic_ptr && h->current_slice > 1)
+    if ((ff_h264_deblock_hook || (ff_h264_deblock_mbaff && FRAME_MBAFF)) && !parse_extradata && h->cur_pic_ptr &&
+        h->current_slice > 1)
         gpu_deblock_fixup(h);
 
 end:

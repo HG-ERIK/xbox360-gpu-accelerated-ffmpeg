@@ -137,6 +137,7 @@ extern "C" {
 extern void *ff_h264_gpujob_mbs;    /* GpuJobMb (h264.h), 80 bytes per macroblock */
 void ff_h264_gpujob_tables(float out[104][4]);
 extern void (*ff_h264_deblock_hook)(int kind, const uint8_t *pix, int alpha, int beta, const int8_t *tc);
+extern void (*ff_h264_deblock_mbaff)(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc);
 extern uint8_t *ff_h264_deblock_plane[3];
 extern int ff_h264_deblock_linesize[2];
 extern int ff_h264_deblock_frames;
@@ -347,6 +348,176 @@ void BuildJobs(int *lumaJobs, int *chromaJobs)
     }
     __sync();
     memset(g_touched, 0, g_mbs);
+}
+
+/* MBAFF deblocking. FFmpeg's loop filter records every edge it would filter (ff_h264_deblock_mbaff, with the row
+ * stride); MbaffApply filters them on the CPU in the order the GPU passes will use: per macroblock pair, all
+ * vertical edges, then the top macroblock's horizontal edges, then the bottom one's. A field macroblock's
+ * horizontal edges are those of 16 (chroma 8) rows of its parity; a frame macroblock under a field pair has its top
+ * edge twice, once per parity (h0). t: 0 not filtered, 255 strong, luma tc + 1, chroma tc. */
+struct MbE { BYTE a, b, t[4]; };
+int Clip(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+MbE *g_mvl, *g_mvc, *g_mhl, *g_mhc;  /* vertical: per row and edge; horizontal: per macroblock and edge */
+bool g_mbaffDb;                     /* this picture's edges were recorded */
+
+void MbaffHook(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc)
+{
+    int plane = 0, ls = ff_h264_deblock_linesize[0], off = (int)(pix - ff_h264_deblock_plane[0]);
+    if (kind == 2 || kind == 3 || kind == 5) {
+        ls = ff_h264_deblock_linesize[1];
+        plane = 1;
+        off = (int)(pix - ff_h264_deblock_plane[1]);
+        if (off < 0 || off >= ls * g_mbh * 8) {
+            plane = 2;
+            off = (int)(pix - ff_h264_deblock_plane[2]);
+        }
+    }
+    const int y = off / ls, x = off - y * ls, s = stride / ls, c = plane > 0, sz = c ? 8 : 16;
+    if (kind < 0) {                                 /* forget the pair at pix (recorded again) */
+        const int mx = x >> 4, pr = y >> 5;
+        for (int Y = pr * 32; Y < pr * 32 + 32; Y++)
+            memset(&g_mvl[(Y * g_mbw + mx) * 4], 0, 4 * sizeof(MbE));
+        for (int p = 0; p < 2; p++)
+            for (int Y = pr * 16; Y < pr * 16 + 16; Y++)
+                memset(&g_mvc[((p * g_mbh * 8 + Y) * g_mbw + mx) * 2], 0, 2 * sizeof(MbE));
+        for (int b = 0; b < 2; b++) {
+            const int mb = (2 * pr + b) * g_mbw + mx;
+            memset(&g_mhl[mb * 6], 0, 6 * sizeof(MbE));
+            memset(&g_mhc[mb * 6], 0, 6 * sizeof(MbE));
+            memset(&g_mhc[(g_mbs + mb) * 6], 0, 6 * sizeof(MbE));
+        }
+        return;
+    }
+    g_mbaffDb = true;
+    if (kind != 1 && kind != 3) {                   /* vertical: one entry per row */
+        const int rows = kind == 4 ? 8 : kind == 5 ? 4 : sz, per = kind == 0 ? 4 : kind == 5 ? 1 : 2;
+        const int e = (x & (sz - 1)) >> 2, ne = c ? 2 : 4;
+        for (int i = 0; i < rows; i++) {
+            const int Y = y + i * s;
+            MbE *m = c ? &g_mvc[(((plane - 1) * g_mbh * 8 + Y) * g_mbw + x / 8) * ne + e]
+                       : &g_mvl[(Y * g_mbw + x / 16) * ne + e];
+            m->a = (BYTE)alpha;
+            m->b = (BYTE)beta;
+            m->t[0] = !tc ? 255 : (BYTE)(c ? (tc[i / per] > 0 ? tc[i / per] : 0) : tc[i / per] + 1);
+        }
+        return;
+    }
+    /* horizontal: which macroblock and edge (slot 4, 5: the twice filtered top edge, parity 0, 1) */
+    const int pr = y / (2 * sz), r = y - pr * 2 * sz, mx = x / sz;
+    int my, e;
+    if (s == 1) {
+        my = y / sz;
+        e = (y & (sz - 1)) >> 2;
+    } else if (g_field[2 * pr * g_mbw + mx]) {
+        my = 2 * pr + (r & 1);
+        e = r >> 3;
+    } else {
+        my = 2 * pr;
+        e = 4 + r;
+    }
+    MbE *m = c ? &g_mhc[((plane - 1) * g_mbs + my * g_mbw + mx) * 6 + e] : &g_mhl[(my * g_mbw + mx) * 6 + e];
+    m->a = (BYTE)alpha;
+    m->b = (BYTE)beta;
+    for (int k = 0; k < 4; k++)
+        m->t[k] = !tc ? 255 : (BYTE)(c ? (tc[k] > 0 ? tc[k] : 0) : tc[k] + 1);
+}
+
+/* FFmpeg's h264_loop_filter_luma(_intra) / chroma(_intra) on one line across an edge: p[-k * d], q = p[0]. */
+void LumaLine(BYTE *p, int d, int alpha, int beta, int t)
+{
+    const int p0 = p[-d], p1 = p[-2 * d], p2 = p[-3 * d], q0 = p[0], q1 = p[d], q2 = p[2 * d];
+    if (abs(p0 - q0) >= alpha || abs(p1 - p0) >= beta || abs(q1 - q0) >= beta)
+        return;
+    if (t == 255) {
+        const int p3 = p[-4 * d], q3 = p[3 * d];
+        if (abs(p0 - q0) < ((alpha >> 2) + 2)) {
+            if (abs(p2 - p0) < beta) {
+                p[-d] = (BYTE)((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
+                p[-2 * d] = (BYTE)((p2 + p1 + p0 + q0 + 2) >> 2);
+                p[-3 * d] = (BYTE)((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
+            } else
+                p[-d] = (BYTE)((2 * p1 + p0 + q1 + 2) >> 2);
+            if (abs(q2 - q0) < beta) {
+                p[0] = (BYTE)((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
+                p[d] = (BYTE)((p0 + q0 + q1 + q2 + 2) >> 2);
+                p[2 * d] = (BYTE)((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
+            } else
+                p[0] = (BYTE)((2 * q1 + q0 + p1 + 2) >> 2);
+        } else {
+            p[-d] = (BYTE)((2 * p1 + p0 + q1 + 2) >> 2);
+            p[0] = (BYTE)((2 * q1 + q0 + p1 + 2) >> 2);
+        }
+        return;
+    }
+    const int tc0 = t - 1;
+    int tc = tc0;
+    if (abs(p2 - p0) < beta) {
+        if (tc0) p[-2 * d] = (BYTE)(p1 + Clip(((p2 + ((p0 + q0 + 1) >> 1)) >> 1) - p1, -tc0, tc0));
+        tc++;
+    }
+    if (abs(q2 - q0) < beta) {
+        if (tc0) p[d] = (BYTE)(q1 + Clip(((q2 + ((p0 + q0 + 1) >> 1)) >> 1) - q1, -tc0, tc0));
+        tc++;
+    }
+    const int delta = Clip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -tc, tc);
+    p[-d] = (BYTE)Clip(p0 + delta, 0, 255);
+    p[0] = (BYTE)Clip(q0 - delta, 0, 255);
+}
+
+void ChromaLine(BYTE *p, int d, int alpha, int beta, int t)
+{
+    const int p0 = p[-d], p1 = p[-2 * d], q0 = p[0], q1 = p[d];
+    if (abs(p0 - q0) >= alpha || abs(p1 - p0) >= beta || abs(q1 - q0) >= beta)
+        return;
+    if (t == 255) {
+        p[-d] = (BYTE)((2 * p1 + p0 + q1 + 2) >> 2);
+        p[0] = (BYTE)((2 * q1 + q0 + p1 + 2) >> 2);
+        return;
+    }
+    const int delta = Clip((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3, -t, t);
+    p[-d] = (BYTE)Clip(p0 + delta, 0, 255);
+    p[0] = (BYTE)Clip(q0 - delta, 0, 255);
+}
+
+/* One macroblock's horizontal edges (c: chroma plane 1, 2 or 0 luma), row k of its view at row0 + k * rs. */
+void MbaffH(BYTE *pl, int pitch, int c, int mx, int my)
+{
+    const int sz = c ? 8 : 16, pr = my >> 1, top = pr * 2 * sz, fld = g_field[my * g_mbw + mx];
+    const MbE *m = c ? &g_mhc[((c - 1) * g_mbs + my * g_mbw + mx) * 6] : &g_mhl[(my * g_mbw + mx) * 6];
+    for (int e = 4; e < 6; e++)                     /* a frame macroblock's top edge, once per parity */
+        if (m[e].a)
+            for (int i = 0; i < sz; i++) {
+                BYTE *p = pl + (top + e - 4) * pitch + mx * sz + i;
+                if (m[e].t[i / (sz / 4)])
+                    (c ? ChromaLine : LumaLine)(p, 2 * pitch, m[e].a, m[e].b, m[e].t[i / (sz / 4)]);
+            }
+    const int row0 = fld ? top + (my & 1) : my * sz, rs = fld ? 2 : 1;
+    for (int e = 0; e < (c ? 2 : 4); e++)
+        if (m[e].a)
+            for (int i = 0; i < sz; i++) {
+                BYTE *p = pl + (row0 + 4 * e * rs) * pitch + mx * sz + i;
+                if (m[e].t[i / (sz / 4)])
+                    (c ? ChromaLine : LumaLine)(p, rs * pitch, m[e].a, m[e].b, m[e].t[i / (sz / 4)]);
+            }
+}
+
+void MbaffApply(BYTE *const pl[3], const int pitch[3])
+{
+    for (int pr = 0; pr < g_mbh / 2; pr++)
+        for (int mx = 0; mx < g_mbw; mx++) {
+            for (int c = 0; c < 3; c++) {           /* vertical edges of the pair, row by row */
+                const int sz = c ? 8 : 16, ne = c ? 2 : 4;
+                for (int Y = pr * 2 * sz; Y < (pr + 1) * 2 * sz; Y++) {
+                    const MbE *m = c ? &g_mvc[(((c - 1) * g_mbh * 8 + Y) * g_mbw + mx) * ne] : &g_mvl[(Y * g_mbw + mx) * ne];
+                    for (int e = 0; e < ne; e++)
+                        if (m[e].a && m[e].t[0])
+                            (c ? ChromaLine : LumaLine)(pl[c] + Y * pitch[c] + mx * sz + 4 * e, 1, m[e].a, m[e].b, m[e].t[0]);
+                }
+            }
+            for (int b = 0; b < 2; b++)
+                for (int c = 0; c < 3; c++)
+                    MbaffH(pl[c], pitch[c], c, mx, 2 * pr + b);
+        }
 }
 
 void CopyIn(uint8_t *const planes[3], const int linesize[3])
@@ -1019,6 +1190,8 @@ void Release()
     if (g_mem) { XPhysicalFree(g_mem); g_mem = NULL; }
     if (g_pmem) { XPhysicalFree(g_pmem); g_pmem = NULL; }
     free(g_lj); free(g_cj); free(g_count); free(g_touched);
+    free(g_mvl); free(g_mvc); free(g_mhl); free(g_mhc);
+    g_mvl = g_mvc = g_mhl = g_mhc = NULL;
     g_lj = g_cj = NULL;
     g_touched = NULL;
     g_count = NULL;
@@ -1486,7 +1659,11 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_refIdx1 = (BYTE *)calloc(g_mbs, 4);
     g_mv1 = (short *)calloc(g_mbs, 64);
     g_field = (BYTE *)calloc(g_mbs, 1);
-    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_field || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
+    g_mvl = (MbE *)calloc(g_mbs * 16 * 4, sizeof(MbE));
+    g_mvc = (MbE *)calloc(2 * g_mbs * 8 * 2, sizeof(MbE));
+    g_mhl = (MbE *)calloc(g_mbs * 6, sizeof(MbE));
+    g_mhc = (MbE *)calloc(2 * g_mbs * 6, sizeof(MbE));
+    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_field || !g_mvl || !g_mvc || !g_mhl || !g_mhc || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
         Release();
         return false;
     }
@@ -1594,12 +1771,14 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_done = ff_h264_deblock_frames;
     if (!g_gpuEdges)
         ff_h264_deblock_hook = Hook;
+    ff_h264_deblock_mbaff = MbaffHook;
     return true;
 }
 
 void gpu_deblock_close(void)
 {
     ff_h264_deblock_hook = NULL;
+    ff_h264_deblock_mbaff = NULL;
     if (g_mem) {
         D3DDevice *d = gfx_begin();
         d->SetVertexShader(NULL);       /* the device must not keep our shaders and buffers bound after Release */
@@ -1747,8 +1926,24 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
     DWORD fence = d->InsertFence();
     gfx_end();
     g_setFence[g_bufSet] = fence;
-    if (!full || gpu_deblock_test)          /* full decoding: the display and the next passes follow on the GPU */
+    if (!full || gpu_deblock_test || g_mbaffDb)    /* full decoding: the display and the next passes follow on the GPU */
         D3DDevice_BlockOnFence(fence);
+    if (g_mbaffDb) {                        /* shortcut: MBAFF edges on the CPU (model of the GPU passes to come) */
+        uint8_t *pl[3];
+        int pitch[3];
+        void *tex[3];
+        gpu_deblock_planes(g_cur, pl, pitch, tex);
+        for (int k = 0; k < 3; k++)
+            Invalidate(pl[k], pitch[k] * (k ? g_h / 2 : g_h));
+        MbaffApply(pl, pitch);
+        for (int k = 0; k < 3; k++)
+            Flush(pl[k], pitch[k] * (k ? g_h / 2 : g_h));
+        memset(g_mvl, 0, g_mbs * 16 * 4 * sizeof(MbE));
+        memset(g_mvc, 0, 2 * g_mbs * 8 * 2 * sizeof(MbE));
+        memset(g_mhl, 0, g_mbs * 6 * sizeof(MbE));
+        memset(g_mhc, 0, 2 * g_mbs * 6 * sizeof(MbE));
+        g_mbaffDb = false;
+    }
     LARGE_INTEGER t3 = Now();
     if (!full)
         CopyOut(planes, linesize);
