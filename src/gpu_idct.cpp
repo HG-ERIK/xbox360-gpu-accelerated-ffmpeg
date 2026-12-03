@@ -317,10 +317,12 @@ bool gpu_idct_early;
 static void DrawOwned(D3DDevice *d, int who)
 {
     BYTE *lists = g_mem + g_set * g_setBytes;
-    int c4[1024], c8[1024], n4 = 0, n8 = 0;
+    /* every chunk of a 120 x 68 picture (3092 / 2072): a chunk left out would be drawn after the MC that adds it */
+    static int c4[4096], c8[4096];
+    int n4 = 0, n8 = 0;
     for (int c = 0; c < g_lists.nown4; c++) {
         int o = g_lists.own4[c];
-        if (o && o != 255 && (!who || o == who) && n4 < 1024 && (c + 1) * GJ_CHUNK4 <= g_lists.cap4) {
+        if (o && o != 255 && (!who || o == who) && n4 < 4096 && (c + 1) * GJ_CHUNK4 <= g_lists.cap4) {
             Flush(lists + c * GJ_CHUNK4 * 48, GJ_CHUNK4 * 48);
             g_lists.own4[c] = 255;
             c4[n4++] = c;
@@ -328,7 +330,7 @@ static void DrawOwned(D3DDevice *d, int who)
     }
     for (int c = 0; c < g_lists.nown8; c++) {
         int o = g_lists.own8[c];
-        if (o && o != 255 && (!who || o == who) && n8 < 1024 && (c + 1) * GJ_CHUNK8 <= g_lists.cap8) {
+        if (o && o != 255 && (!who || o == who) && n8 < 4096 && (c + 1) * GJ_CHUNK8 <= g_lists.cap8) {
             Flush(lists + g_off8 + c * GJ_CHUNK8 * 144, GJ_CHUNK8 * 144);
             g_lists.own8[c] = 255;
             c8[n8++] = c;
