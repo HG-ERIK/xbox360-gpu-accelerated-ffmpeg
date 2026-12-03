@@ -3071,9 +3071,6 @@ static enum PixelFormat get_pixel_format(H264Context *h, int force_callback)
                                         h->avctx->color_range == AVCOL_RANGE_JPEG ?
                                         h264_hwaccel_pixfmt_list_jpeg_420 :
                                         h264_hwaccel_pixfmt_list_420;
-            if (fmt[0] == AV_PIX_FMT_X360 && !h->sps.frame_mbs_only_flag)
-                fmt++;  /* field or MBAFF coding: the GPU path builds frames only, decode in software */
-
             for (i=0; fmt[i] != AV_PIX_FMT_NONE; i++)
                 if (fmt[i] == h->avctx->pix_fmt && !force_callback)
                     return fmt[i];
@@ -4420,6 +4417,8 @@ uint8_t *ff_h264_gpujob_refidx1;
 int16_t *ff_h264_gpujob_mv1;
 int16_t ff_h264_gpujob_implicit[64][32][32];
 int ff_h264_gpujob_has_b;
+uint8_t *ff_h264_gpujob_field;
+int ff_h264_gpujob_mbaff;
 int ff_h264_gpujob_out_set = -1;
 long ff_h264_gpujob_count;
 volatile long ff_h264_gpujob_bad;
@@ -4572,6 +4571,8 @@ static int gpujob_fill(H264Context *h)
     j->alpha_off = h->slice_alpha_c0_offset - bd;
     j->beta_off  = h->slice_beta_offset - bd;
     j->slice     = h->slice_num;
+    if (ff_h264_gpujob_field)
+        ff_h264_gpujob_field[h->mb_x + h->mb_y * h->mb_width] = !!IS_INTERLACED(mb_type);
     if (IS_SKIP(mb_type) || IS_INTRA_PCM(mb_type))      /* these write the table, not the cache */
         nz = IS_INTRA_PCM(mb_type) ? 0xFFFF : 0;
     else
@@ -4933,8 +4934,11 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
             bad |= GJ_B_SLICE;
         if ((h->use_weight || h->use_weight_chroma) && !ff_h264_gpujob_sets)
             bad |= GJ_WEIGHTED;
-        if (FIELD_OR_MBAFF_PICTURE)
+        /* MBAFF so far: I slices without deblocking that start a macroblock pair row */
+        if (FIELD_PICTURE || (FRAME_MBAFF && (h->slice_type_nos != AV_PICTURE_TYPE_I || h->deblocking_filter ||
+                                              h->mb_x || !ff_h264_gpujob_field)))
             bad |= GJ_FIELD;
+        ff_h264_gpujob_mbaff = FRAME_MBAFF;
         if (h->sps.chroma_format_idc != 1 || h->sps.bit_depth_luma != 8)
             bad |= GJ_FORMAT;
         if (ff_h264_gpujob_sets) {      /* every reference must be in a plane set; its weights for the MC */

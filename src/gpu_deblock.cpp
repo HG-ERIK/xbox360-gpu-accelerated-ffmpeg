@@ -107,6 +107,8 @@ extern uint8_t *ff_h264_gpujob_refidx1;
 extern int16_t *ff_h264_gpujob_mv1;
 extern int16_t ff_h264_gpujob_implicit[64][32][32];
 extern int ff_h264_gpujob_has_b;
+extern uint8_t *ff_h264_gpujob_field;
+extern int ff_h264_gpujob_mbaff;
 void ff_h264_gpujob_bmasks(uint8_t *out);
 }
 
@@ -171,6 +173,7 @@ int g_inLevels, g_inMax;
 int g_inNeed[120 + 68];             /* per deblock wave w: the last intra level in macroblocks with x + y <= w + 2 */
 struct InJob { int key; short j[4]; } *g_inTmp;
 short g_mbLevel[120 * 68];           /* per macroblock: its last intra level (0: inter) */
+BYTE *g_field;                      /* per macroblock: 1 = field macroblock (MBAFF), written by the parse */
 IDirect3DVertexDeclaration9 *g_inDecl;
 IDirect3DVertexShader9 *g_inVs[IN_SHADERS];
 }
@@ -673,8 +676,22 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
     const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
     int w4 = g_mbw * 4, n = first * 18, maxL = 0, nbad = 0;
     int *cell = g_cell, *cl = g_cell + w4 * g_mbh * 4;
-    for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + mbs;
-         mb++, mx = mx + 1 == g_mbw ? (my++, 0) : mx + 1) {
+    /* MBAFF: macroblock pairs in decode order (top, bottom); a block depends on every macroblock of the pairs to the
+     * left, above left, above and above right and on the pair's top macroblock (field and frame pairs read each
+     * other's rows), so the levels there are taken whole (ext). */
+    const bool mbaff = ff_h264_gpujob_mbaff && g_field;
+    if (mbaff && (first % (2 * g_mbw) || mbs % (2 * g_mbw))) {
+        *bad += 1;
+        *maxLevel = 0;
+        return 0;
+    }
+    for (int k = 0; k < mbs; k++) {
+        int mb = first + k;
+        if (mbaff) {
+            int p = k >> 1;
+            mb = first + ((p / g_mbw) * 2 + (k & 1)) * g_mbw + p % g_mbw;
+        }
+        const int mx = mb % g_mbw, my = mb / g_mbw, fld = mbaff ? g_field[mb] : 0;
         const Rec *r = &rec[mb];
         int cx0 = mx * 4, cy0 = my * 4;
         for (int i = 0; i < 16; i++)            /* inter and unsupported macroblocks: level 0 */
@@ -687,7 +704,20 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
         const BYTE *q = (const BYTE *)r->mv;
         int sl = r->slice;
         int tl = q[8] << 8 | q[9], tr = q[10] << 8 | q[11];
-#define CELL(cx, cy) ((cx) < 0 || (cy) < 0 || (cx) >= w4 || ((cy) >> 2) * g_mbw + ((cx) >> 2) < first || \
+        int ext = 0, cext = 0;
+        if (mbaff) {
+            const int y2 = my & ~1, nx[9] = { -1, 0, 1, -1, 0, 1, -1, -1, 0 };
+            const int ny[9] = { y2 - 2, y2 - 2, y2 - 2, y2 - 1, y2 - 1, y2 - 1, y2, y2 + 1, my & 1 ? y2 : -1 };
+            for (int i = 0; i < 9; i++) {
+                int x = mx + nx[i], y = ny[i], nb = y * g_mbw + x;
+                if (x < 0 || x >= g_mbw || y < 0 || nb < first || rec[nb].slice != sl)
+                    continue;
+                if (g_mbLevel[nb] > ext) ext = g_mbLevel[nb];
+                if (cl[nb] > cext) cext = cl[nb];
+            }
+        }
+#define CELL(cx, cy) (mbaff ? (((cx) >> 2) == mx && ((cy) >> 2) == my ? cell[(cy) * w4 + (cx)] : ext) : \
+                      (cx) < 0 || (cy) < 0 || (cx) >= w4 || ((cy) >> 2) * g_mbw + ((cx) >> 2) < first || \
                       rec[((cy) >> 2) * g_mbw + ((cx) >> 2)].slice != sl ? 0 : cell[(cy) * w4 + (cx)])
 #define DEP(cx, cy) do { int v_ = CELL(cx, cy); if (v_ > L) L = v_; } while (0)
         if (q[0] == 1 && q[1] <= 6) {
@@ -698,7 +728,7 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             for (int i = 0; i < 16; i++) cell[(cy0 + (i >> 2)) * w4 + cx0 + (i & 3)] = L;
             for (int b = 0; b < 16; b++, n++) {
                 g_inTmp[n].key = L * IN_SHADERS + q[1];
-                short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, 0 };
+                short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)(4 * fld) };
                 memcpy(g_inTmp[n].j, j, sizeof(j));
             }
             if (L > maxL) maxL = L;
@@ -711,7 +741,8 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
                 L++;
                 for (int i = 0; i < 4; i++) cell[(cy + (i >> 1)) * w4 + cx + (i & 1)] = L;
                 g_inTmp[n].key = L * IN_SHADERS + 7 + q[3 + b];
-                short j[4] = { (short)mb, (short)b, (short)((r->coded[0] >> (4 * b)) & 15), (short)((htl ? 1 : 0) + (htr ? 2 : 0)) };
+                short j[4] = { (short)mb, (short)b, (short)((r->coded[0] >> (4 * b)) & 15),
+                               (short)((htl ? 1 : 0) + (htr ? 2 : 0) + 4 * fld) };
                 memcpy(g_inTmp[n].j, j, sizeof(j));
                 if (L > maxL) maxL = L;
             }
@@ -729,7 +760,7 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
                 for (int i = 0; i < (htr ? 2 : 1); i++) DEP(cx + i, cy - 1);
                 cell[cy * w4 + cx] = ++L;
                 g_inTmp[n].key = L * IN_SHADERS + 26 + q[12 + b];
-                short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)(htr ? 1 : 0) };
+                short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)((htr ? 1 : 0) + 4 * fld) };
                 memcpy(g_inTmp[n].j, j, sizeof(j));
                 if (L > maxL) maxL = L;
             }
@@ -743,14 +774,14 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             ++nbad;
             continue;
         }
-        int L = 0, nb[3] = { mx ? mb - 1 : -1, my ? mb - g_mbw : -1, mx && my ? mb - g_mbw - 1 : -1 };
-        for (int k = 0; k < 3; k++)
+        int L = cext, nb[3] = { mx ? mb - 1 : -1, my ? mb - g_mbw : -1, mx && my ? mb - g_mbw - 1 : -1 };
+        for (int k = 0; k < 3 && !mbaff; k++)
             if (nb[k] >= first && rec[nb[k]].slice == sl && cl[nb[k]] > L) L = cl[nb[k]];
         cl[mb] = ++L;
         if (L > maxL) maxL = L;
         for (int p = 0; p < 2; p++, n++) {
             g_inTmp[n].key = L * IN_SHADERS + 19 + q[2];
-            short j[4] = { (short)mb, (short)p, (short)((r->coded[1] >> (4 * p)) & 15), 0 };
+            short j[4] = { (short)mb, (short)p, (short)((r->coded[1] >> (4 * p)) & 15), (short)(4 * fld) };
             memcpy(g_inTmp[n].j, j, sizeof(j));
         }
         for (int i = n0; i < n; i++)            /* the macroblock's last level */
@@ -899,10 +930,12 @@ void Release()
     ff_h264_gpujob_refidx = NULL;
     ff_h264_gpujob_refidx1 = NULL;
     ff_h264_gpujob_mv1 = NULL;
+    ff_h264_gpujob_field = NULL;
     ff_h264_gpujob_sets = 0;
-    free(g_refIdx); free(g_refIdx1); free(g_mv1);
+    free(g_refIdx); free(g_refIdx1); free(g_mv1); free(g_field);
     g_refIdx = g_refIdx1 = NULL;
     g_mv1 = NULL;
+    g_field = NULL;
     for (int i = 0; i < 7; i++)
         if (g_biVs[i]) { g_biVs[i]->Release(); g_biVs[i] = NULL; }
     if (g_biDecl) { g_biDecl->Release(); g_biDecl = NULL; }
@@ -1285,6 +1318,7 @@ void gpu_deblock_begin_picture(void)
         ff_h264_gpujob_refidx = g_refIdx;
         ff_h264_gpujob_refidx1 = g_refIdx1;
         ff_h264_gpujob_mv1 = g_mv1;
+        ff_h264_gpujob_field = g_field;
         ff_h264_gpujob_keep = (g_last >= 0 ? 1u << g_last : 0) | (g_prev >= 0 ? 1u << g_prev : 0);
     }
 }
@@ -1376,7 +1410,8 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_refIdx = (BYTE *)calloc(g_mbs, 4);
     g_refIdx1 = (BYTE *)calloc(g_mbs, 4);
     g_mv1 = (short *)calloc(g_mbs, 64);
-    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
+    g_field = (BYTE *)calloc(g_mbs, 1);
+    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_field || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
         Release();
         return false;
     }

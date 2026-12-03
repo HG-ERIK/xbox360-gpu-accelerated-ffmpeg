@@ -273,20 +273,26 @@ void main( int index : INDEX )
 # Job (16 bytes, SHORT4 position0). Constants: c1 W = (first job, -, luma tile base, chroma tile base), c3 R =
 # (macroblocks per row, 1 / that, chroma plane offset in the tiles, -). Modes are FFmpeg's (after its corrections
 # for missing neighbours), so a missing neighbour is never read except where the FFmpeg code itself selects.
+# Job .w bit 4: an MBAFF field macroblock. Its row k is row 2 k + parity of its pair, and its neighbours are the rows
+# of its parity (FFmpeg predicts in the frame with twice the line size): FY maps a row of the macroblock grid.
 FFSRC = os.path.join(ROOT, "ffmpeg", "libavcodec", "h264pred_template.c")
 IN_HEAD = """float4 ExportBase : register( c0 );
 float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
 float B( float v, float k ) { return floor( v / k ) - 2 * floor( v / ( 2 * k ) ); }
+static float gF, gMy, gP;
+float FY( float Y, float h ) { return gF > 0.5 ? ( gMy - gP ) * h + 2 * ( Y - gMy * h ) + gP : Y; }
 float TileL( float X, float Y )
 {
+  Y = FY( Y, 16 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 16 ), my = floor( Y / 16 );
   return W.z + ( ( mx + my ) * 68 + my ) * 64 + floor( ( X - 16 * mx ) / 4 ) * 16 + ( Y - 16 * my );
 }
 float TileC( float X, float Y, float plane )
 {
+  Y = FY( Y, 8 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 8 ), my = floor( Y / 8 );
   return W.w + plane * R.z + ( ( mx + my ) * 68 + my ) * 16 + floor( ( X - 8 * mx ) / 4 ) * 8 + ( Y - 8 * my );
@@ -298,6 +304,7 @@ void main( int index : INDEX )
   float4 jq;
   asm { vfetch jq, jn, position0 };
   float mb = jq.x, my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+  gF = B( jq.w, 4 ); gMy = my; gP = B( my, 1 );
 """
 PIX = "wzyx"                    # pixel k of a fetched element
 
@@ -319,7 +326,12 @@ def rows_out(pred, ox, oy, blk, has, dest, tag):
     s += "    float rb = mb * 96 + ( %s ) * 4;\n" % blk
     s += add_residual("rb", has)
     s += "    float dest = %s;\n" % dest
-    return s + export_rows("dest") + "  }\n"
+    s += "    if( gF > 0.5 )\n    {\n"   # a field macroblock's rows are every second row of the tile
+    for r in range(4):
+        s += "      float ed%d = dest + %d;\n" % (r, 2 * r)
+        s += "      asm { alloc export=2\n mad eA, ed%d, K01, ExportBase\n mov eM0, px%d.wzyx\n };\n" % (r, r)
+    s += "    }\n    else\n    {\n  " + export_rows("dest") + "    }\n"
+    return s + "  }\n"
 
 
 def pred8x8l_tables():
@@ -456,7 +468,7 @@ def pred4x4_tables():
 def intra4(mode, p4):
     """One 4x4 block of an I4x4 macroblock. Job: macroblock, block in FFmpeg's order + 32 when it has a residual,
     -, has top-right (FFmpeg repeats t3 when not)."""
-    s = IN_HEAD + ("  float has = jq.y >= 32 ? 1 : 0, blk = jq.y - 32 * has, htr = jq.w;\n"
+    s = IN_HEAD + ("  float has = jq.y >= 32 ? 1 : 0, blk = jq.y - 32 * has, htr = B( jq.w, 1 );\n"
                    "  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );\n"
                    "  float X0 = mx * 16 + bx * 4, Y0 = my * 16 + by * 4;\n")
     for r in range(4):

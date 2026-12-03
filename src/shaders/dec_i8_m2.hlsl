@@ -3,14 +3,18 @@ float4 W : register( c1 );
 float4 K01 : register( c2 );
 float4 R : register( c3 );
 float B( float v, float k ) { return floor( v / k ) - 2 * floor( v / ( 2 * k ) ); }
+static float gF, gMy, gP;
+float FY( float Y, float h ) { return gF > 0.5 ? ( gMy - gP ) * h + 2 * ( Y - gMy * h ) + gP : Y; }
 float TileL( float X, float Y )
 {
+  Y = FY( Y, 16 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 16 ), my = floor( Y / 16 );
   return W.z + ( ( mx + my ) * 68 + my ) * 64 + floor( ( X - 16 * mx ) / 4 ) * 16 + ( Y - 16 * my );
 }
 float TileC( float X, float Y, float plane )
 {
+  Y = FY( Y, 8 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 8 ), my = floor( Y / 8 );
   return W.w + plane * R.z + ( ( mx + my ) * 68 + my ) * 16 + floor( ( X - 8 * mx ) / 4 ) * 8 + ( Y - 8 * my );
@@ -22,6 +26,7 @@ void main( int index : INDEX )
   float4 jq;
   asm { vfetch jq, jn, position0 };
   float mb = jq.x, my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+  gF = B( jq.w, 4 ); gMy = my; gP = B( my, 1 );
   float b = jq.y, mask = jq.z, htl = B( jq.w, 1 ), htr = B( jq.w, 2 );
   float X0 = mx * 16 + B( b, 1 ) * 8, Y0 = my * 16 + floor( b / 2 ) * 8;
   float i_eL0 = TileL( X0 - 1, Y0 + 0 );
@@ -137,13 +142,39 @@ void main( int index : INDEX )
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * B( mask, 1 ), 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * B( mask, 1 ), 0, 255 );
     float dest = TileL( X0 + 0, Y0 + 0 );
-  asm { alloc export=2
+    if( gF > 0.5 )
+    {
+      float ed0 = dest + 0;
+      asm { alloc export=2
+ mad eA, ed0, K01, ExportBase
+ mov eM0, px0.wzyx
+ };
+      float ed1 = dest + 2;
+      asm { alloc export=2
+ mad eA, ed1, K01, ExportBase
+ mov eM0, px1.wzyx
+ };
+      float ed2 = dest + 4;
+      asm { alloc export=2
+ mad eA, ed2, K01, ExportBase
+ mov eM0, px2.wzyx
+ };
+      float ed3 = dest + 6;
+      asm { alloc export=2
+ mad eA, ed3, K01, ExportBase
+ mov eM0, px3.wzyx
+ };
+    }
+    else
+    {
+    asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx
  mov eM1, px1.wzyx
  mov eM2, px2.wzyx
  mov eM3, px3.wzyx
  };
+    }
   }
   {
     float4 px0 = float4( dc, dc, dc, dc );
@@ -168,13 +199,39 @@ void main( int index : INDEX )
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * B( mask, 2 ), 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * B( mask, 2 ), 0, 255 );
     float dest = TileL( X0 + 4, Y0 + 0 );
-  asm { alloc export=2
+    if( gF > 0.5 )
+    {
+      float ed0 = dest + 0;
+      asm { alloc export=2
+ mad eA, ed0, K01, ExportBase
+ mov eM0, px0.wzyx
+ };
+      float ed1 = dest + 2;
+      asm { alloc export=2
+ mad eA, ed1, K01, ExportBase
+ mov eM0, px1.wzyx
+ };
+      float ed2 = dest + 4;
+      asm { alloc export=2
+ mad eA, ed2, K01, ExportBase
+ mov eM0, px2.wzyx
+ };
+      float ed3 = dest + 6;
+      asm { alloc export=2
+ mad eA, ed3, K01, ExportBase
+ mov eM0, px3.wzyx
+ };
+    }
+    else
+    {
+    asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx
  mov eM1, px1.wzyx
  mov eM2, px2.wzyx
  mov eM3, px3.wzyx
  };
+    }
   }
   {
     float4 px0 = float4( dc, dc, dc, dc );
@@ -199,13 +256,39 @@ void main( int index : INDEX )
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * B( mask, 4 ), 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * B( mask, 4 ), 0, 255 );
     float dest = TileL( X0 + 0, Y0 + 4 );
-  asm { alloc export=2
+    if( gF > 0.5 )
+    {
+      float ed0 = dest + 0;
+      asm { alloc export=2
+ mad eA, ed0, K01, ExportBase
+ mov eM0, px0.wzyx
+ };
+      float ed1 = dest + 2;
+      asm { alloc export=2
+ mad eA, ed1, K01, ExportBase
+ mov eM0, px1.wzyx
+ };
+      float ed2 = dest + 4;
+      asm { alloc export=2
+ mad eA, ed2, K01, ExportBase
+ mov eM0, px2.wzyx
+ };
+      float ed3 = dest + 6;
+      asm { alloc export=2
+ mad eA, ed3, K01, ExportBase
+ mov eM0, px3.wzyx
+ };
+    }
+    else
+    {
+    asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx
  mov eM1, px1.wzyx
  mov eM2, px2.wzyx
  mov eM3, px3.wzyx
  };
+    }
   }
   {
     float4 px0 = float4( dc, dc, dc, dc );
@@ -230,12 +313,38 @@ void main( int index : INDEX )
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * B( mask, 8 ), 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * B( mask, 8 ), 0, 255 );
     float dest = TileL( X0 + 4, Y0 + 4 );
-  asm { alloc export=2
+    if( gF > 0.5 )
+    {
+      float ed0 = dest + 0;
+      asm { alloc export=2
+ mad eA, ed0, K01, ExportBase
+ mov eM0, px0.wzyx
+ };
+      float ed1 = dest + 2;
+      asm { alloc export=2
+ mad eA, ed1, K01, ExportBase
+ mov eM0, px1.wzyx
+ };
+      float ed2 = dest + 4;
+      asm { alloc export=2
+ mad eA, ed2, K01, ExportBase
+ mov eM0, px2.wzyx
+ };
+      float ed3 = dest + 6;
+      asm { alloc export=2
+ mad eA, ed3, K01, ExportBase
+ mov eM0, px3.wzyx
+ };
+    }
+    else
+    {
+    asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx
  mov eM1, px1.wzyx
  mov eM2, px2.wzyx
  mov eM3, px3.wzyx
  };
+    }
   }
 }

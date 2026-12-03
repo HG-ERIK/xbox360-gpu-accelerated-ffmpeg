@@ -1062,6 +1062,9 @@ extern int16_t *ff_h264_gpujob_mv1;
 extern int16_t ff_h264_gpujob_implicit[64][32][32];
 /* The picture has B slices; the plane set of the picture FFmpeg output last (display order). */
 extern int ff_h264_gpujob_has_b;
+/* MBAFF: 1 per field macroblock (NULL: not kept); ff_h264_gpujob_mbaff: the picture is an MBAFF frame. */
+extern uint8_t *ff_h264_gpujob_field;
+extern int ff_h264_gpujob_mbaff;
 extern int ff_h264_gpujob_out_set;
 extern void *ff_h264_gpujob_frames[16];
 /* After the parse of a picture with B slices: the motion part of every deblocking strength (FFmpeg's check_mv),
