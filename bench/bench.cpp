@@ -181,7 +181,7 @@ static void row_gpu(const app_clip *clip, bool check)
             if (r == AVERROR_PATCHWELCOME) { unsupported = i; break; }
             if (r < 0) { errors++; continue; }
             if (!got) continue;
-            if (f->format != AV_PIX_FMT_X360) { app_log("GPU decoder could not open\n"); unsupported = i; break; }
+            if (f->format != AV_PIX_FMT_X360) { app_log("GPU decoder not used: FFmpeg returned plain pictures\n"); unsupported = i; break; }
             if (check) {
                 const X360HwPicture *pic = (const X360HwPicture *)f->data[3];
                 x360hw_wait(f);
