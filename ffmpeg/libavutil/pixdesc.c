@@ -1776,8 +1776,12 @@ char *av_get_pix_fmt_string (char *buf, int buf_size, enum AVPixelFormat pix_fmt
     return buf;
 }
 
+static const AVPixFmtDescriptor x360_desc = { "x360", 0, 1, 1, PIX_FMT_HWACCEL };
+
 const AVPixFmtDescriptor *av_pix_fmt_desc_get(enum AVPixelFormat pix_fmt)
 {
+    if (pix_fmt == AV_PIX_FMT_X360)     /* not in the table: its order does not follow the enum */
+        return &x360_desc;
     if (pix_fmt < 0 || pix_fmt >= AV_PIX_FMT_NB)
         return NULL;
     return &av_pix_fmt_descriptors[pix_fmt];

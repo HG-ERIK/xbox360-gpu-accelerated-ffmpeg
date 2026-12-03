@@ -1099,17 +1099,15 @@ void gpu_deblock_set_full(bool full)
     g_full = full;
 }
 
-bool gpu_deblock_planes(uint8_t *planes[3], int pitch[3], void *tex[3])
+bool gpu_deblock_planes(int set, uint8_t *planes[3], int pitch[3], void *tex[3])
 {
-    if (!g_mem)
+    if (!g_mem || set < 0 || set >= g_nsets)
         return false;
-    if (g_last < 0)
-        return false;
-    int y = g_set[g_last], at[3] = { y, y + (g_planeU - g_plane), y + (g_planeV - g_plane) };
+    int y = g_set[set], at[3] = { y, y + (g_planeU - g_plane), y + (g_planeV - g_plane) };
     for (int k = 0; k < 3; k++) {
         planes[k] = g_pmem + at[k] * 4;
         pitch[k] = (k ? g_pitchC : g_pitchY) * 4;
-        tex[k] = &g_setTex[g_last][k];
+        tex[k] = &g_setTex[set][k];
     }
     return true;
 }
@@ -1297,10 +1295,10 @@ void gpu_deblock_wait(void)
         D3DDevice_BlockOnFence(g_setFence[g_bufSet]);
 }
 
-void gpu_deblock_invalidate_planes(void)
+void gpu_deblock_invalidate_planes(int set)
 {
-    if (g_mem && g_last >= 0)
-        Invalidate(g_pmem + g_set[g_last] * 4, g_setSize * 4);
+    if (g_mem && set >= 0 && set < g_nsets)
+        Invalidate(g_pmem + g_set[set] * 4, g_setSize * 4);
 }
 
 bool gpu_deblock_open(int width, int height, bool gpu_edges)

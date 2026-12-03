@@ -161,9 +161,11 @@ static void row_gpu(const app_clip *clip, bool check)
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
     int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0, per = clip->count + DRAIN, n = 0;
     float *ms = (float *)calloc(RUNS * per, sizeof(float));    /* parse time of every access unit, every run */
+    AVFrame *f = avcodec_alloc_frame();
     for (int run = 0; run < RUNS && unsupported < 0; run++) {
-        AVCodecContext *c = x360hw_open(clip->width, clip->height);
-        if (!c) { app_log("GPU decoder could not open\n"); return; }
+        AVCodecContext *c = app_open_software(false);
+        if (!c || !f) { app_log("decoder could not open\n"); return; }
+        c->get_format = x360hw_get_format;
         out = 0;
         LARGE_INTEGER start = app_now();
         for (int i = 0; i < clip->count + DRAIN; i++) {
@@ -171,35 +173,36 @@ static void row_gpu(const app_clip *clip, bool check)
             int got = 0;
             app_packet(clip, i, &pkt);
             LARGE_INTEGER t0 = app_now();
-            int r = x360hw_decode(c, &pkt, &got);
+            int r = avcodec_decode_video2(c, f, &got, &pkt);
             LARGE_INTEGER t1 = app_now();
             parse.add(app_ms(t0, t1));
             if (ms) ms[run * per + i] = (float)app_ms(t0, t1);
             n = run * per + i + 1;
-            if (r == X360HW_UNSUPPORTED) { unsupported = i; break; }
+            if (r == AVERROR_PATCHWELCOME) { unsupported = i; break; }
             if (r < 0) { errors++; continue; }
             if (!got) continue;
+            if (f->format != AV_PIX_FMT_X360) { app_log("GPU decoder could not open\n"); unsupported = i; break; }
             if (check) {
-                X360HwPicture pic;
-                x360hw_wait();
+                const X360HwPicture *pic = (const X360HwPicture *)f->data[3];
+                x360hw_wait(f);
                 wait.add(app_ms(t1, app_now()));
-                x360hw_picture(&pic);
-                if (out >= ref_count || ref_hash[out] != hash_planes(pic.data, pic.pitch, clip->width, clip->height)) {
+                if (out >= ref_count || ref_hash[out] != hash_planes(pic->data, pic->pitch, clip->width, clip->height)) {
                     bad++;
                     if (first_bad < 0) {
                         first_bad = out;
-                        diff_detail(clip, out, &pic);
+                        diff_detail(clip, out, pic);
                     }
                 }
             }
             out++;
         }
-        x360hw_wait();
+        x360hw_wait(NULL);
         if (out) total.add(app_ms(start, app_now()) / out);
         x360hw_close(&c);
     }
     slowest(clip, ms, n, per, check ? "GPU check" : "GPU overlapped");
     free(ms);
+    avcodec_free_frame(&f);
     if (unsupported >= 0) {
         app_log("%-16s access unit %d uses a feature the GPU path does not support yet\n", check ? "GPU check" : "GPU overlapped",
                 unsupported);

@@ -1,5 +1,6 @@
-/* Minimal player: plays game:\clip.h264 (Annex B H.264) in a loop with GPU decoding, one picture per screen
- * refresh. If the clip uses a feature the GPU path does not support yet, it continues with plain FFmpeg.
+/* Minimal player: plays game:\clip.h264 (Annex B H.264) in a loop with FFmpeg's decoder and x360hw_get_format
+ * (GPU decoding), one picture per screen refresh. If the clip uses a feature the GPU path does not support yet,
+ * it continues with plain FFmpeg.
  * BACK returns to the dashboard. Log: game:\player.txt. */
 #include "../common/app.h"
 
@@ -44,34 +45,32 @@ void __cdecl main()
     bool gpu = true;
     AVFrame *frame = avcodec_alloc_frame();
     while (!back_pressed()) {
-        AVCodecContext *c = gpu ? x360hw_open(clip.width, clip.height) : app_open_software(false);
-        if (!c && gpu) { app_log("GPU decoder unavailable, using FFmpeg\n"); gpu = false; continue; }
-        if (!c) break;
-        bool opened_gpu = gpu;
+        AVCodecContext *c = app_open_software(false);
+        if (!c || !frame) break;
+        if (gpu)
+            c->get_format = x360hw_get_format;
         for (int i = 0; i < clip.count && !back_pressed(); i++) {
             AVPacket pkt;
             int got = 0;
             app_packet(&clip, i, &pkt);
-            if (gpu) {
-                int r = x360hw_decode(c, &pkt, &got);
-                if (r == X360HW_UNSUPPORTED) {
-                    app_log("picture %d: not supported on the GPU, switching to FFmpeg\n", i);
-                    gpu = false;
-                    break;
-                }
-                if (got) {
-                    X360HwPicture pic;
-                    D3DSURFACE_DESC desc;
-                    x360hw_picture(&pic);
-                    pic.tex[0]->GetLevelDesc(0, &desc);
-                    app_draw_yuv(pic.tex, pic.width, pic.height, desc.Width, desc.Height);
-                }
-            } else if (avcodec_decode_video2(c, frame, &got, &pkt) >= 0 && got) {
+            int r = avcodec_decode_video2(c, frame, &got, &pkt);
+            if (r == AVERROR_PATCHWELCOME) {
+                app_log("picture %d: not supported on the GPU, switching to FFmpeg\n", i);
+                gpu = false;
+                break;
+            }
+            if (r < 0 || !got)
+                continue;
+            if (frame->format == AV_PIX_FMT_X360) {
+                X360HwPicture *pic = (X360HwPicture *)frame->data[3];
+                D3DSURFACE_DESC desc;
+                pic->tex[0]->GetLevelDesc(0, &desc);
+                app_draw_yuv(pic->tex, pic->width, pic->height, desc.Width, desc.Height);
+            } else {
                 draw_software(frame, clip.width, clip.height);
             }
         }
-        if (opened_gpu) x360hw_close(&c);
-        else app_close_software(&c);
+        x360hw_close(&c);
     }
     avcodec_free_frame(&frame);
     app_log("done\n");

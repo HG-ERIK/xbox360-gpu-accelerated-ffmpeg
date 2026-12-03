@@ -23,8 +23,13 @@ the GPU builds N. Each slice's IDCT and motion compensation are queued as soon a
   QPs, coded-block bits) and the dequantized coefficients into lists the GPU reads. Luma and chroma DC transforms
   stay on the CPU. Edge drawing, error concealment and border backups are skipped.
 - Features the GPU path does not build are flagged in `ff_h264_gpujob_bad` (B slices, weighted prediction,
-  field coding, other formats, reference index other than 0, non-reference pictures, CAVLC). `x360hw_decode`
-  returns `X360HW_UNSUPPORTED` and the caller continues with plain FFmpeg.
+  field coding, other formats, references without a plane set, sub-8x8 motion partitions). `avcodec_decode_video2`
+  returns `AVERROR_PATCHWELCOME` and the caller continues with plain FFmpeg.
+- `get_format`: the 4:2:0 list offers `AV_PIX_FMT_X360` first. `x360hw_get_format` takes it when the GPU decoder
+  opens (h264.c sets the coded size before calling get_format) and installs the hooks `ff_h264_gpujob_begin` and
+  `ff_h264_gpujob_end` around each access unit's parse. `frame_start` puts the plane set's `X360HwPicture` in
+  `AVFrame.data[3]`. FFmpeg's default `get_format` skips the format (hardware flag).
+- `pixdesc.c`: this tree's descriptor table is not in enum order; `AV_PIX_FMT_X360` gets its own descriptor.
 - `h264_loopfilter.c`: the boundary strength tables are exported so the GPU computes the same edges.
 - `h264.c`: more slice contexts than threads (`ff_h264_slice_contexts`), so all slices of a picture are
   dispatched at once.

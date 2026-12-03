@@ -48,11 +48,10 @@ void gpu_deblock_set_early(bool early);
 /* Early mode: waits until the feeder thread has sent every parsed slice to the GPU (call before gpu_idct_begin and
  * gpu_idct_run). */
 void gpu_deblock_sync(void);
-/* The planes of the last finished picture in GPU memory (linear; also the next picture's reference) and LIN_L8
- * texture headers over them (D3DTexture *). False when closed. */
-bool gpu_deblock_planes(uint8_t *planes[3], int pitch[3], void *tex[3]);
-/* Test: drops the CPU's cached lines of the planes before the CPU reads them. */
-void gpu_deblock_invalidate_planes(void);
+/* Plane set `set` in GPU memory (linear) and LIN_L8 texture headers over it (D3DTexture *). False when closed. */
+bool gpu_deblock_planes(int set, uint8_t *planes[3], int pitch[3], void *tex[3]);
+/* Drops the CPU's cached lines of plane set `set` before the CPU reads it. */
+void gpu_deblock_invalidate_planes(int set);
 /* Full GPU decoding: before each picture's parse, switch to the other set of CPU-written inputs (waits only if
  * the GPU still reads it). gpu_deblock_wait: until the last picture's GPU work is done (before CPU reads). */
 void gpu_deblock_begin_picture(void);

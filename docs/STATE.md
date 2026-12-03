@@ -7,6 +7,9 @@
 - Weighted prediction: explicit in P pictures, implicit in B pictures.
 - 1280x720 and 1920x1080.
 - First picture: slice threads now run in parallel from the first picture on (was serial).
+- Standard FFmpeg interface: `get_format` (x360hw_get_format) picks `AV_PIX_FMT_X360`; the frame's textures and
+  planes are in `AVFrame.data[3]` (X360HwPicture). Bench and player use only FFmpeg's own calls. The GPU decoder
+  opens inside the first decode call, so that call takes about 90 ms (720p) or 180 ms (1080p) longer.
 
 Worst and 99th percentile parse time per picture (bench, 300 pictures, 3 runs):
 
@@ -31,10 +34,8 @@ The max is always the first picture (IDR plus about 13 ms of one-time table setu
 
 ## Next steps
 
-1. Standard FFmpeg hwaccel interface (roadmap item 2): a GPU pixel format offered in `get_format`, an `AVHWAccel`
-   that keeps FFmpeg's macroblock parse (the existing hwaccel paths in h264.c skip it), the picture's textures in
-   `AVFrame.data[3]`, and the software fallback inside FFmpeg: on an unsupported slice header, copy the reference
-   pictures from the GPU planes into FFmpeg's buffers and continue in software. The player then uses only the
-   standard FFmpeg calls.
+1. Software fallback inside FFmpeg (today the app reopens a plain decoder on AVERROR_PATCHWELCOME): on an
+   unsupported slice header, copy the reference pictures from the GPU planes into FFmpeg's buffers and continue
+   in software.
 2. Sub-8x8 partitions on the GPU (common in other encoders' streams).
 3. Conformance bitstreams (needs the owner's OK to download).

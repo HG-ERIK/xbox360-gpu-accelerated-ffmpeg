@@ -92,6 +92,7 @@ static const enum AVPixelFormat h264_hwaccel_pixfmt_list_420[] = {
 #if CONFIG_H264_VDPAU_HWACCEL
     AV_PIX_FMT_VDPAU,
 #endif
+    AV_PIX_FMT_X360,
     AV_PIX_FMT_YUV420P,
     AV_PIX_FMT_NONE
 };
@@ -1830,6 +1831,8 @@ int ff_h264_frame_start(H264Context *h)
         }
         pic->gpu_set = k;
         ff_h264_gpujob_cur_set = k < 0 ? 0 : k;
+        if (k >= 0)                     /* AV_PIX_FMT_X360: the set's planes and textures */
+            pic->f.data[3] = ff_h264_gpujob_frames[k];
     }
     h->cur_pic_ptr = pic;
     h->cur_pic     = *h->cur_pic_ptr;
@@ -3387,6 +3390,8 @@ static int decode_slice_header(H264Context *h, H264Context *h0)
 
         flush_change(h);
 
+        h->avctx->coded_width  = h->width;    /* get_format (x360hw) opens the GPU decoder for this size */
+        h->avctx->coded_height = h->height;
         if ((ret = get_pixel_format(h, 1)) < 0)
             return ret;
         h->avctx->pix_fmt = ret;
@@ -3407,6 +3412,8 @@ static int decode_slice_header(H264Context *h, H264Context *h0)
             return -1;
         }
 
+        h->avctx->coded_width  = h->width;    /* get_format (x360hw) opens the GPU decoder for this size */
+        h->avctx->coded_height = h->height;
         if ((ret = get_pixel_format(h, 1)) < 0)
             return ret;
         h->avctx->pix_fmt = ret;
@@ -5632,8 +5639,8 @@ static int get_consumed_bytes(int pos, int buf_size)
     return pos;
 }
 
-static int decode_frame(AVCodecContext *avctx, void *data,
-                        int *got_frame, AVPacket *avpkt)
+static int decode_frame_internal(AVCodecContext *avctx, void *data,
+                                 int *got_frame, AVPacket *avpkt)
 {
     const uint8_t *buf = avpkt->data;
     int buf_size       = avpkt->size;
@@ -5741,6 +5748,23 @@ not_extra:
     }
 
     return get_consumed_bytes(buf_index, buf_size);
+}
+
+/* AV_PIX_FMT_X360 (set by its get_format): the GPU passes before and after each access unit's parse. */
+void (*ff_h264_gpujob_begin)(void);
+int (*ff_h264_gpujob_end)(int ret, int *got_frame);
+void *ff_h264_gpujob_frames[16];
+
+static int decode_frame(AVCodecContext *avctx, void *data,
+                        int *got_frame, AVPacket *avpkt)
+{
+    int ret;
+    if (ff_h264_gpujob_begin && avpkt->size)
+        ff_h264_gpujob_begin();
+    ret = decode_frame_internal(avctx, data, got_frame, avpkt);
+    if (ff_h264_gpujob_end && avpkt->size)
+        ret = ff_h264_gpujob_end(ret, got_frame);
+    return ret;
 }
 
 av_cold void ff_h264_free_context(H264Context *h)

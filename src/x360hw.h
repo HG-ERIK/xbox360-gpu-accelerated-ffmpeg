@@ -4,12 +4,17 @@
  * transforms, motion compensation, intra prediction, deblocking and writes the Y, U and V planes. The output is
  * bit-exact with FFmpeg's software decoder. One GPU decoder can be open at a time.
  *
- * Typical use:
+ * It plugs into FFmpeg's own decoding calls:
  *   x360hw_init(device);                       once, on the thread that created the device
- *   c = x360hw_open(width, height);            NULL: use plain FFmpeg
+ *   c = avcodec_alloc_context3(&ff_h264_decoder);
+ *   c->get_format = x360hw_get_format;         picks AV_PIX_FMT_X360 when the GPU decoder can open
+ *   avcodec_open2(c, ...);                     slice threads as usual (4 on the console)
  *   for each access unit:
- *       r = x360hw_decode(c, &pkt, &got);      X360HW_UNSUPPORTED: close, continue with plain FFmpeg
- *       if (got) x360hw_picture(&pic);         draw pic.tex[0..2] (L8 textures)
+ *       r = avcodec_decode_video2(c, frame, &got, &pkt);
+ *       AVERROR_PATCHWELCOME: a feature the GPU path does not build yet; close, go on with plain FFmpeg
+ *       if (got && frame->format == AV_PIX_FMT_X360)
+ *           draw ((X360HwPicture *)frame->data[3])->tex[0..2] (L8 textures)
+ *       else if (got): a plain FFmpeg picture (the GPU decoder could not open)
  *   x360hw_close(&c);
  *
  * While a GPU decoder is open the library draws from its own threads: use the device only between
@@ -18,13 +23,10 @@
 #define X360HW_H
 #include <xtl.h>
 #include <stdint.h>
+#include <libavutil/pixfmt.h>
 
 struct AVCodecContext;
-struct AVPacket;
-
-#define X360HW_OK            0
-#define X360HW_UNSUPPORTED   1   /* stream feature the GPU path cannot build yet (see README) */
-#define X360HW_ERROR        -1   /* decode error (as avcodec_decode_video2 < 0) */
+struct AVFrame;
 
 typedef struct X360HwPicture {
     D3DTexture *tex[3];          /* Y, U, V as LIN_L8 textures over the planes below */
@@ -43,14 +45,13 @@ void x360hw_init(D3DDevice *device);
 D3DDevice *x360hw_lock(void);
 void x360hw_unlock(void);
 
-/* Opens FFmpeg's H.264 decoder in GPU mode for pictures of this size (up to 1920x1088), 4 slice threads. */
-struct AVCodecContext *x360hw_open(int width, int height);
-/* Parses one access unit and queues its GPU passes. *got: a new picture is ready for x360hw_picture. */
-int x360hw_decode(struct AVCodecContext *c, struct AVPacket *pkt, int *got);
-/* The newest decoded picture (the GPU may still be writing it; draws issued after this call see it finished). */
-int x360hw_picture(X360HwPicture *out);
-/* Waits until the GPU has finished the newest picture and drops stale CPU cache lines of its planes. */
-void x360hw_wait(void);
+/* AVCodecContext.get_format for FFmpeg's H.264 decoder: AV_PIX_FMT_X360 when the GPU decoder opens for the
+ * stream's size (up to 1920x1088), else FFmpeg's default choice. */
+enum AVPixelFormat x360hw_get_format(struct AVCodecContext *c, const enum AVPixelFormat *fmt);
+/* Waits until the GPU has finished the queued pictures and drops stale CPU cache lines of frame f's planes (an
+ * AV_PIX_FMT_X360 frame), so the CPU can read them. Drawing with the textures needs no wait. */
+void x360hw_wait(const struct AVFrame *f);
+/* Closes the decoder (avcodec_close, av_free) and gives the GPU decoder back. */
 void x360hw_close(struct AVCodecContext **c);
 
 #ifdef __cplusplus

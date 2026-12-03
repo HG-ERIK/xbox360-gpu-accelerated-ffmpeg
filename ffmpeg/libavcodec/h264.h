@@ -1063,6 +1063,7 @@ extern int16_t ff_h264_gpujob_implicit[64][32][32];
 /* The picture has B slices; the plane set of the picture FFmpeg output last (display order). */
 extern int ff_h264_gpujob_has_b;
 extern int ff_h264_gpujob_out_set;
+extern void *ff_h264_gpujob_frames[16];
 /* After the parse of a picture with B slices: the motion part of every deblocking strength (FFmpeg's check_mv),
  * 4 bytes per macroblock: byte dir * 2 + pair, bit row_or_column_in_pair * 4 + edge. */
 void ff_h264_gpujob_bmasks(uint8_t *out);

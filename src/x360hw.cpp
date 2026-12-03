@@ -6,12 +6,14 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
-extern AVCodec ff_h264_decoder;
 extern int ff_h264_gpujob_mode;
 extern int ff_h264_slice_contexts;
 extern volatile long ff_h264_gpujob_bad;
 extern int ff_h264_gpujob_out_set;
 void ff_h264_gpujob_reset(void);
+extern void (*ff_h264_gpujob_begin)(void);
+extern int (*ff_h264_gpujob_end)(int ret, int *got_frame);
+extern void *ff_h264_gpujob_frames[16];
 /* XBMC-360's pthreads (FFmpeg's slice threads) */
 int ptw32_processInitialize(void);
 extern LONG (WINAPI *ptw32_interlocked_compare_exchange)(LONG *, LONG, LONG);
@@ -22,7 +24,7 @@ extern LONG (WINAPI *ptw32_interlocked_compare_exchange)(LONG *, LONG, LONG);
 
 static D3DDevice *g_dev;
 static CRITICAL_SECTION g_lock;
-static int g_w, g_h;
+static X360HwPicture g_pics[16];    /* per plane set: what AVFrame.data[3] points to */
 static bool g_open;
 
 D3DDevice *gfx_begin(void)
@@ -56,122 +58,129 @@ void x360hw_init(D3DDevice *device)
 D3DDevice *x360hw_lock(void) { return gfx_begin(); }
 void x360hw_unlock(void) { gfx_end(); }
 
-AVCodecContext *x360hw_open(int width, int height)
-{
-    if (g_open || !g_dev)
-        return NULL;
-    AVCodec *codec = &ff_h264_decoder;
-    AVCodecContext *c = codec ? avcodec_alloc_context3(codec) : NULL;
-    if (!c)
-        return NULL;
-    c->err_recognition = AV_EF_CAREFUL;
-    c->thread_type = FF_THREAD_SLICE;
-    c->thread_count = 4;
-    c->width = width;
-    c->height = height;
-    c->pix_fmt = AV_PIX_FMT_YUV420P;
-    ff_h264_slice_contexts = 16;            /* all slices of a picture in one dispatch (parse only) */
-    if (avcodec_open2(c, codec, NULL) < 0) {
-        ff_h264_slice_contexts = 0;
-        av_free(c);
-        return NULL;
-    }
-    unsigned rb = 0;
-    const void *res = NULL;
-    bool ok = gpu_deblock_open(width, height, true) && gpu_idct_open(width, height);
-    if (ok) {
-        res = gpu_idct_residual(&rb);
-        ok = res != NULL;
-    }
-    if (!ok) {
-        gpu_idct_close();
-        gpu_deblock_close();
-        ff_h264_slice_contexts = 0;
-        avcodec_close(c);
-        av_free(c);
-        return NULL;
-    }
-    c->skip_loop_filter = AVDISCARD_ALL;    /* the GPU computes the edges from the parsed macroblocks */
-    gpu_deblock_set_residual(res, rb);
-    gpu_deblock_set_full(true);
-    gpu_deblock_set_early(true);            /* each slice's IDCT and MC start when the slice is parsed */
-    ff_h264_gpujob_mode = 2 | 8;            /* parse only, fill the GPU job records */
-    ff_h264_gpujob_reset();
-    g_w = width;
-    g_h = height;
-    g_open = true;
-    return c;
-}
+static AVCodecContext *g_ctx;           /* the decoder that has the GPU */
 
-int x360hw_decode(AVCodecContext *c, AVPacket *pkt, int *got)
+/* Before FFmpeg parses an access unit: switch the GPU inputs to the free set. */
+static void begin_picture(void)
 {
-    static AVFrame *frame;
-    struct gpu_deblock_times t;
-    if (!frame && !(frame = avcodec_alloc_frame()))
-        return X360HW_ERROR;
-    *got = 0;
-    if (!pkt->size) {                       /* end of stream: FFmpeg outputs the pictures it still holds */
-        if (avcodec_decode_video2(c, frame, got, pkt) < 0)
-            return X360HW_ERROR;
-        if (*got)
-            gpu_deblock_show(ff_h264_gpujob_out_set);
-        return X360HW_OK;
-    }
     gpu_deblock_sync();
     gpu_idct_begin();
     gpu_deblock_begin_picture();
     ff_h264_gpujob_bad = 0;
-    int ret = avcodec_decode_video2(c, frame, got, pkt);
+}
+
+/* After the parse: queue the GPU passes. AVERROR_PATCHWELCOME when the GPU path cannot build the picture. */
+static int end_picture(int ret, int *got)
+{
+    struct gpu_deblock_times t;
     gpu_deblock_sync();
-    if (!gpu_idct_run())
+    if (!gpu_idct_run() && ret >= 0)
         ret = -1;
     if (ret < 0) {
         gpu_deblock_discard();
         *got = 0;
-        return X360HW_ERROR;
+        return ret;
     }
-    memset(&t, 0, sizeof(t));
     bool built = gpu_deblock_frame(&t);
     if ((ff_h264_gpujob_bad & (GJ_UNSUPPORTED | GJ_REF_NOT_PREV)) || (built && t.in_bad)) {
         if (built)
             gpu_deblock_drop_last();
         *got = 0;
-        return X360HW_UNSUPPORTED;
+        return AVERROR_PATCHWELCOME;
     }
-    if (*got)                               /* FFmpeg's output picture (display order) */
+    if (*got)                               /* keeps the shown picture's set out of reuse for a while */
         gpu_deblock_show(ff_h264_gpujob_out_set);
-    return X360HW_OK;
+    return ret;
 }
 
-int x360hw_picture(X360HwPicture *out)
+/* FFmpeg's parse still uses its own picture buffers (reference lists, error concealment): plain 4:2:0 ones. */
+static int get_buffer(AVCodecContext *c, AVFrame *f)
 {
-    void *tex[3];
-    if (!gpu_deblock_planes(out->data, out->pitch, tex))
-        return X360HW_ERROR;
-    for (int i = 0; i < 3; i++)
-        out->tex[i] = (D3DTexture *)tex[i];
-    out->width = g_w;
-    out->height = g_h;
-    return X360HW_OK;
+    c->pix_fmt = AV_PIX_FMT_YUV420P;
+    int r = avcodec_default_get_buffer(c, f);
+    c->pix_fmt = AV_PIX_FMT_X360;
+    f->format = AV_PIX_FMT_X360;
+    for (int k = 0; k < 16; k++) {          /* the visible size is known from here on */
+        g_pics[k].width = c->width;
+        g_pics[k].height = c->height;
+    }
+    return r;
 }
 
-void x360hw_wait(void)
+static void close_gpu(void)
+{
+    if (!g_open)
+        return;
+    gpu_deblock_sync();
+    ff_h264_gpujob_begin = NULL;
+    ff_h264_gpujob_end = NULL;
+    ff_h264_gpujob_mode = 0;
+    ff_h264_slice_contexts = 0;
+    memset(ff_h264_gpujob_frames, 0, sizeof(ff_h264_gpujob_frames));
+    gpu_deblock_set_early(false);
+    gpu_idct_close();
+    gpu_deblock_close();
+    g_open = false;
+    g_ctx = NULL;
+}
+
+static bool open_gpu(AVCodecContext *c)
+{
+    if (!g_dev || c->coded_width <= 0 || c->coded_height <= 0 || (g_open && g_ctx != c))
+        return false;
+    close_gpu();                            /* a new size on the same decoder */
+    unsigned rb = 0;
+    const void *res = NULL;
+    if (!gpu_deblock_open(c->coded_width, c->coded_height, true) || !gpu_idct_open(c->coded_width, c->coded_height) ||
+        !(res = gpu_idct_residual(&rb))) {
+        gpu_idct_close();
+        gpu_deblock_close();
+        return false;
+    }
+    for (int k = 0; k < 16; k++) {
+        void *tex[3];
+        ff_h264_gpujob_frames[k] = NULL;
+        if (!gpu_deblock_planes(k, g_pics[k].data, g_pics[k].pitch, tex))
+            continue;
+        for (int i = 0; i < 3; i++)
+            g_pics[k].tex[i] = (D3DTexture *)tex[i];
+        ff_h264_gpujob_frames[k] = &g_pics[k];
+    }
+    ff_h264_slice_contexts = 16;            /* all slices of a picture in one dispatch (parse only) */
+    c->skip_loop_filter = AVDISCARD_ALL;    /* the GPU computes the edges from the parsed macroblocks */
+    c->get_buffer = get_buffer;
+    gpu_deblock_set_residual(res, rb);
+    gpu_deblock_set_full(true);
+    gpu_deblock_set_early(true);            /* each slice's IDCT and MC start when the slice is parsed */
+    ff_h264_gpujob_mode = 2 | 8;            /* parse only, fill the GPU job records */
+    ff_h264_gpujob_reset();
+    ff_h264_gpujob_begin = begin_picture;
+    ff_h264_gpujob_end = end_picture;
+    g_open = true;
+    g_ctx = c;
+    begin_picture();                        /* this access unit's parse is already under way */
+    return true;
+}
+
+enum AVPixelFormat x360hw_get_format(AVCodecContext *c, const enum AVPixelFormat *fmt)
+{
+    for (const enum AVPixelFormat *f = fmt; *f != AV_PIX_FMT_NONE; f++)
+        if (*f == AV_PIX_FMT_X360 && open_gpu(c))
+            return AV_PIX_FMT_X360;
+    return avcodec_default_get_format(c, fmt);     /* skips hardware formats */
+}
+
+void x360hw_wait(const AVFrame *f)
 {
     gpu_deblock_wait();
-    gpu_deblock_invalidate_planes();
+    if (f && f->format == AV_PIX_FMT_X360 && f->data[3])
+        gpu_deblock_invalidate_planes((int)((X360HwPicture *)f->data[3] - g_pics));
 }
 
 void x360hw_close(AVCodecContext **c)
 {
-    if (g_open) {
-        gpu_deblock_sync();
-        ff_h264_gpujob_mode = 0;
-        ff_h264_slice_contexts = 0;
-        gpu_deblock_set_early(false);
-        gpu_idct_close();
-        gpu_deblock_close();
-        g_open = false;
-    }
+    if (*c && *c == g_ctx)
+        close_gpu();
     if (*c) {
         avcodec_close(*c);
         av_free(*c);
