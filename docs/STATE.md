@@ -32,7 +32,7 @@ The max is always the first picture: the GPU decoder opens inside that call.
 167 streams through bench list mode (one FFmpeg reference run, one GPU check run each): 0 mismatches, 0 errors.
 27 decode fully on the GPU. The rest stop at the first picture the GPU path does not build: sub-8x8 motion
 partitions 88, field pictures (PAFF) 44, intra PCM or an unsupported intra case 6, monochrome 2. Those streams are
-tested only up to that picture. Streams are in E:\h264conf (not in the repo).
+tested only up to that picture. The streams are not in the repo.
 
 ## Not done
 
