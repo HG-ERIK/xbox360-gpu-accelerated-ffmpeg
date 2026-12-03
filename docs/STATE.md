@@ -27,6 +27,13 @@ Decode call time per access unit and wall time per picture, ms (bench, 300 pictu
 
 The max is always the first picture: the GPU decoder opens inside that call.
 
+## Conformance (ITU-T H.264.1 bitstreams, AVCv1 and FRExt, 8-bit)
+
+167 streams through bench list mode (one FFmpeg reference run, one GPU check run each): 0 mismatches, 0 errors.
+27 decode fully on the GPU. The rest stop at the first picture the GPU path does not build: sub-8x8 motion
+partitions 88, field pictures (PAFF) 44, intra PCM or an unsupported intra case 6, monochrome 2. Those streams are
+tested only up to that picture. Streams are in E:\h264conf (not in the repo).
+
 ## Not done
 
 - Long-term references and explicit weighted B: implemented, not tested (x264 cannot make such clips; needs the

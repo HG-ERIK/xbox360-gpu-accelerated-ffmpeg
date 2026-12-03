@@ -1480,7 +1480,7 @@ static bool g_early;
 void gpu_deblock_slice(int ctx, int first, int mbs);
 static int g_ranges[256][3], g_rangeMax[256];  /* the slices' intra jobs: first macroblock, macroblocks, jobs */
 static volatile long g_nRanges;
-static volatile long g_sliceBad;
+static volatile long g_sliceBad, g_sliceMcBad;  /* unsupported macroblocks; of them sub-8x8 motion */
 
 /* This picture's planes and its reference. */
 static void SelectPlanes(void)
@@ -1580,7 +1580,7 @@ static void FeedSlice(int tag, int first, int mbs)
     int cnt[MCK], fst[MCK], bad = 0;
     McJobsRange(first, mbs, first * 4, cnt, fst, &bad);     /* flushes and syncs */
     if (bad)
-        InterlockedExchangeAdd(&g_sliceBad, bad);
+        InterlockedExchangeAdd(&g_sliceBad, bad), InterlockedExchangeAdd(&g_sliceMcBad, bad);
     D3DDevice *d = gfx_begin();
     gpu_idct_slice_draw(d, tag);
     DWORD colorWrite;
@@ -1628,7 +1628,7 @@ void gpu_deblock_begin_picture(void)
 {
     if (!g_mem)
         return;
-    g_sliceBad = 0;
+    g_sliceBad = g_sliceMcBad = 0;
     g_nRanges = 0;
     SelectPlanes();
     g_bufSet ^= 1;
@@ -1997,7 +1997,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
         if (sliced)
             t->in_bad += g_sliceBad;
         t->mcjobs_ms = Ms(j0, Now());
-        gpu_deblock_mc_bad = t->in_bad;
+        gpu_deblock_mc_bad = sliced ? g_sliceMcBad : t->in_bad;
         bool early = !(gpu_deblock_test & 3);   /* the GPU runs the MC while the CPU builds the intra jobs */
         if (early && !sliced) {
             Mc(d, edgesInMc);
