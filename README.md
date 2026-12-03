@@ -17,7 +17,8 @@ decoder. Anything the GPU path cannot handle yet, and every other codec, simply 
 | ✅ | CABAC and CAVLC (Baseline, Main and High profile) | |
 | ✅ | I, P and B pictures (B: direct spatial and temporal, b-pyramid) | |
 | ✅ | Multiple reference pictures, list reordering | |
-| ✅ | Weighted prediction: explicit in P, implicit in B | |
+| ✅ | Weighted prediction: explicit and implicit, in P and B | |
+| ✅ | Sub-8x8 motion partitions (4x4, 4x8, 8x4) | |
 | ✅ | Intra 4x4, 8x8, 16x16, 8x8 transform | |
 | ✅ | Deblocking filter | |
 | ✅ | Multiple slices per picture | |
@@ -25,9 +26,7 @@ decoder. Anything the GPU path cannot handle yet, and every other codec, simply 
 | ✅ | Standard FFmpeg hwaccel interface (`get_format`, textures in `AVFrame`) | |
 | ✅ | Interlaced, MBAFF | off by default (slower than software, see below) |
 | ⬜ | Interlaced, field pictures (PAFF) | software for now |
-| ⬜ | Sub-8x8 motion partitions (4x4, 4x8, 8x4) | software for now |
 | ⬜ | Long-term reference pictures | implemented, not tested yet |
-| ⬜ | Weighted prediction: explicit in B | implemented, not tested yet |
 | ⬜ | HEVC | research |
 
 ## Speed
@@ -121,8 +120,8 @@ clip, because the CPU parse and job building take longer than a whole software d
 
 ### Conformance
 
-Of the 167 official H.264 conformance streams (ITU-T H.264.1) we tested, 27 decode fully on the GPU. Most of the
-others need sub-8x8 partitions or field pictures. Up to the first frame the GPU path cannot build, all 167 match
+Of the 167 official H.264 conformance streams (ITU-T H.264.1) we tested, 106 decode fully on the GPU. Most of the
+others need field pictures (PAFF). Up to the first frame the GPU path cannot build, all 167 match
 FFmpeg exactly.
 
 ### Other notes
@@ -133,7 +132,7 @@ with FFmpeg and libx264 on a PC.
 
 ## Roadmap
 
-1. Sub-8x8 motion partitions and field pictures (PAFF) on the GPU.
+1. Field pictures (PAFF) on the GPU.
 2. Switch to software inside the decoder when a stream needs it, without reopening.
 3. Faster MBAFF, then 1080p60.
 4. HEVC: research.
