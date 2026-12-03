@@ -5,10 +5,15 @@
  *   FFmpeg            software decoding with deblocking; its output is the reference
  *   FFmpeg fast       FFmpeg's fast mode without deblocking (output differs by design, not compared)
  *   GPU check         x360hw: parse time, then the wait until the GPU has finished the picture; compared
- *   GPU overlapped    x360hw without waiting: the CPU parses the next picture while the GPU builds this one */
+ *   GPU overlapped    x360hw without waiting: the CPU parses the next picture while the GPU builds this one
+ * With game:\list.txt (one file name in game:\ per line) it checks each listed clip instead: one FFmpeg run as the
+ * reference, one GPU check run. */
 #include "../examples/common/app.h"
 
 #define RUNS 3
+extern "C" volatile long ff_h264_gpujob_bad;   /* why the last picture was not built (0: the GPU job builder) */
+extern int gpu_deblock_mc_bad;                 /* of these: sub-8x8 motion (else intra) */
+static int runs = RUNS;
 #define DRAIN 20                /* empty packets after the clip: the pictures still held for display order */
 
 static uint32_t *ref_hash;
@@ -44,7 +49,7 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
     stats dec = { 0 };
     int bad = 0, errors = 0;
     AVFrame *f = avcodec_alloc_frame();
-    for (int run = 0; run < RUNS; run++) {
+    for (int run = 0; run < runs; run++) {
         AVCodecContext *c = app_open_software(fast);
         int out = 0;
         for (int i = 0; c && i < clip->count + DRAIN; i++) {
@@ -160,9 +165,9 @@ static void row_gpu(const app_clip *clip, bool check)
 {
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
     int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0, per = clip->count + DRAIN, n = 0;
-    float *ms = (float *)calloc(RUNS * per, sizeof(float));    /* parse time of every access unit, every run */
+    float *ms = (float *)calloc(runs * per, sizeof(float));    /* parse time of every access unit, every run */
     AVFrame *f = avcodec_alloc_frame();
-    for (int run = 0; run < RUNS && unsupported < 0; run++) {
+    for (int run = 0; run < runs && unsupported < 0; run++) {
         AVCodecContext *c = app_open_software(false);
         if (!c || !f) { app_log("decoder could not open\n"); return; }
         c->get_format = x360hw_get_format;
@@ -205,8 +210,8 @@ static void row_gpu(const app_clip *clip, bool check)
     free(ms);
     avcodec_free_frame(&f);
     if (unsupported >= 0) {
-        app_log("%-16s access unit %d uses a feature the GPU path does not support yet\n", check ? "GPU check" : "GPU overlapped",
-                unsupported);
+        app_log("%-16s access unit %d uses a feature the GPU path does not support yet (bits %lx, sub8x8 %d)\n",
+                check ? "GPU check" : "GPU overlapped", unsupported, ff_h264_gpujob_bad, gpu_deblock_mc_bad);
         return;
     }
     if (check)
@@ -225,6 +230,30 @@ void __cdecl main()
     if (!app_init_display()) { app_log("no display\n"); return; }
     x360hw_allow_interlaced(1);             /* the bench tests the GPU path on interlaced clips too */
     app_cpu_dsp();
+    if (FILE *list = fopen("game:\\list.txt", "r")) {
+        char name[128], path[160];
+        runs = 1;
+        while (fscanf(list, "%127s", name) == 1) {
+            sprintf(path, "game:\\%s", name);
+            app_log("== %s\n", name);
+            if (!app_load_clip(path, &clip) || !app_probe_size(&clip)) {
+                app_log("could not read the clip\n");
+                continue;
+            }
+            app_log("clip: %d access units, %dx%d\n", clip.count, clip.width, clip.height);
+            ref_hash = (uint32_t *)malloc(clip.count * sizeof(uint32_t));
+            row_software(&clip, false, true);
+            row_gpu(&clip, true);
+            free(ref_hash);
+            for (int i = 0; i < KEEP; i++) { free(ref_pic[i]); ref_pic[i] = NULL; }
+            free(clip.data); free(clip.offset); free(clip.size);
+            if (app_log_file) fflush(app_log_file);
+        }
+        fclose(list);
+        app_log("done\n");
+        if (app_log_file) fclose(app_log_file);
+        XLaunchNewImage(XLAUNCH_KEYWORD_DEFAULT_APP, 0);
+    }
     app_log("loading clip\n");
     bool loaded = app_load_clip("game:\\clip.h264", &clip);
     app_log("loaded %d access units, probing\n", clip.count);

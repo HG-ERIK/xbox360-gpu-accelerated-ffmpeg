@@ -1914,6 +1914,8 @@ void gpu_deblock_masks(void)
         ff_h264_gpujob_bmasks(g_mem + g_bmask * 4);
 }
 
+int gpu_deblock_mc_bad;             /* diagnostics: the last picture's quadrants with more than one vector */
+
 bool gpu_deblock_frame(struct gpu_deblock_times *t)
 {
     memset(t, 0, sizeof(*t));
@@ -1995,6 +1997,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
         if (sliced)
             t->in_bad += g_sliceBad;
         t->mcjobs_ms = Ms(j0, Now());
+        gpu_deblock_mc_bad = t->in_bad;
         bool early = !(gpu_deblock_test & 3);   /* the GPU runs the MC while the CPU builds the intra jobs */
         if (early && !sliced) {
             Mc(d, edgesInMc);
