@@ -7,7 +7,12 @@ float4 WT : register( c5 );
 sampler2D Ref : register( s0 );
 float P( float x, float y )
 {
-  x = clamp( x, 0, R.z ); y = clamp( y, 0, R.w );
+  x = clamp( x, 0, R.z );
+#if MBAFF
+  y = D.w > 0.5 ? 2 * clamp( y, 0, ( R.w - 1 ) * 0.5 ) + D.w - 1 : clamp( y, 0, R.w );
+#else
+  y = clamp( y, 0, R.w );
+#endif
   return floor( tex2Dlod( Ref, float4( ( x + 0.5 ) * D.x, ( y + 0.5 ) * D.y, 0, 0 ) ).r * 255 + 0.5 );
 }
 float B( float v, float k ) { return floor( v / k ) - 2 * floor( v / ( 2 * k ) ); }
@@ -39,7 +44,14 @@ void main( int index : INDEX )
   float mb = jq.z;
   float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
   float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );
+#if MBAFF
+  float fld = B( jq.w, 256 ), par = fld * B( my, 1 ), rs = fld + 1;
+  float yb = fld > 0.5 ? ( my - par ) * 16 + 8 * by + par : my * 16 + 4 * by, ty = floor( yb / 16 );
+  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 64 + bx * 16 + yb - 16 * ty;
+#else
+  float fld = 0, rs = 1;
   float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;
+#endif
   px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px2 = clamp( floor( ( px2 * WT.x + WT.y ) / WT.z ), 0, 255 );
@@ -61,6 +73,33 @@ void main( int index : INDEX )
   px1 = clamp( px1 + float4( cv0.y, cv1.y, cv2.y, cv3.y ) * has, 0, 255 );
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * has, 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * has, 0, 255 );
+#if MBAFF
+  if( fld > 0.5 )
+  {
+    float ed0 = dest + 0;
+    asm { alloc export=2
+ mad eA, ed0, K01, ExportBase
+ mov eM0, px0.wzyx
+ };
+    float ed1 = dest + 2;
+    asm { alloc export=2
+ mad eA, ed1, K01, ExportBase
+ mov eM0, px1.wzyx
+ };
+    float ed2 = dest + 4;
+    asm { alloc export=2
+ mad eA, ed2, K01, ExportBase
+ mov eM0, px2.wzyx
+ };
+    float ed3 = dest + 6;
+    asm { alloc export=2
+ mad eA, ed3, K01, ExportBase
+ mov eM0, px3.wzyx
+ };
+  }
+  else
+#endif
+  {
   asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx
@@ -68,4 +107,5 @@ void main( int index : INDEX )
  mov eM2, px2.wzyx
  mov eM3, px3.wzyx
  };
+  }
 }

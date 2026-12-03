@@ -4416,6 +4416,7 @@ GpuSliceRefs ff_h264_gpujob_slices[256];
 uint8_t *ff_h264_gpujob_refidx1;
 int16_t *ff_h264_gpujob_mv1;
 int16_t ff_h264_gpujob_implicit[64][32][32];
+int16_t ff_h264_gpujob_implicitf[64][2][32][32];
 int ff_h264_gpujob_has_b;
 uint8_t *ff_h264_gpujob_field;
 int ff_h264_gpujob_mbaff;
@@ -4934,8 +4935,8 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
             bad |= GJ_B_SLICE;
         if ((h->use_weight || h->use_weight_chroma) && !ff_h264_gpujob_sets)
             bad |= GJ_WEIGHTED;
-        /* MBAFF so far: I slices without deblocking that start a macroblock pair row */
-        if (FIELD_PICTURE || (FRAME_MBAFF && (h->slice_type_nos != AV_PICTURE_TYPE_I || h->deblocking_filter ||
+        /* MBAFF so far: slices without deblocking that start a macroblock pair row */
+        if (FIELD_PICTURE || (FRAME_MBAFF && (h->deblocking_filter ||
                                               h->mb_x || !ff_h264_gpujob_field)))
             bad |= GJ_FIELD;
         ff_h264_gpujob_mbaff = FRAME_MBAFF;
@@ -4970,6 +4971,11 @@ static int decode_slice_body(struct AVCodecContext *avctx, void *arg)
                     for (k = 0; k < FFMIN(h->ref_count[0], 32); k++)
                         for (l = 0; l < FFMIN(h->ref_count[1], 32); l++)
                             ff_h264_gpujob_implicit[h->slice_num & 63][k][l] = h->implicit_weight[k][l][0];
+                if (h->use_weight == 2 && FRAME_MBAFF)  /* field macroblocks: field index (16 + ...), field parity */
+                    for (c = 0; c < 2; c++)
+                        for (k = 0; k < FFMIN(2 * h->ref_count[0], 32); k++)
+                            for (l = 0; l < FFMIN(2 * h->ref_count[1], 32); l++)
+                                ff_h264_gpujob_implicitf[h->slice_num & 63][c][k][l] = h->implicit_weight[16 + k][16 + l][c];
             }
         } else {
             if (!h->nal_ref_idc)

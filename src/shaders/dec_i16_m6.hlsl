@@ -4,7 +4,11 @@ float4 K01 : register( c2 );
 float4 R : register( c3 );
 float B( float v, float k ) { return floor( v / k ) - 2 * floor( v / ( 2 * k ) ); }
 static float gF, gMy, gP;
+#if MBAFF
 float FY( float Y, float h ) { return gF > 0.5 ? ( gMy - gP ) * h + 2 * ( Y - gMy * h ) + gP : Y; }
+#else
+float FY( float Y, float h ) { return Y; }
+#endif
 float TileL( float X, float Y )
 {
   Y = FY( Y, 16 );
@@ -26,7 +30,11 @@ void main( int index : INDEX )
   float4 jq;
   asm { vfetch jq, jn, position0 };
   float mb = jq.x, my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+#if MBAFF
   gF = B( jq.w, 4 ); gMy = my; gP = B( my, 1 );
+#else
+  gF = 0; gMy = my; gP = 0;
+#endif
   float has = jq.y >= 32 ? 1 : 0, blk = jq.y - 32 * has;
   float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );
   float X0 = mx * 16, Y0 = my * 16;
@@ -53,38 +61,40 @@ void main( int index : INDEX )
   px2 = clamp( px2 + float4( cv0.z, cv1.z, cv2.z, cv3.z ) * has, 0, 255 );
   px3 = clamp( px3 + float4( cv0.w, cv1.w, cv2.w, cv3.w ) * has, 0, 255 );
     float dest = TileL( X0 + bx * 4, Y0 + by * 4 );
-    if( gF > 0.5 )
-    {
-      float ed0 = dest + 0;
-      asm { alloc export=2
+#if MBAFF
+  if( gF > 0.5 )
+  {
+    float ed0 = dest + 0;
+    asm { alloc export=2
  mad eA, ed0, K01, ExportBase
  mov eM0, px0.wzyx
  };
-      float ed1 = dest + 2;
-      asm { alloc export=2
+    float ed1 = dest + 2;
+    asm { alloc export=2
  mad eA, ed1, K01, ExportBase
  mov eM0, px1.wzyx
  };
-      float ed2 = dest + 4;
-      asm { alloc export=2
+    float ed2 = dest + 4;
+    asm { alloc export=2
  mad eA, ed2, K01, ExportBase
  mov eM0, px2.wzyx
  };
-      float ed3 = dest + 6;
-      asm { alloc export=2
+    float ed3 = dest + 6;
+    asm { alloc export=2
  mad eA, ed3, K01, ExportBase
  mov eM0, px3.wzyx
  };
-    }
-    else
-    {
-    asm { alloc export=2
+  }
+  else
+#endif
+  {
+  asm { alloc export=2
  mad eA, dest, K01, ExportBase
  mov eM0, px0.wzyx
  mov eM1, px1.wzyx
  mov eM2, px2.wzyx
  mov eM3, px3.wzyx
  };
-    }
+  }
   }
 }

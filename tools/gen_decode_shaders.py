@@ -105,7 +105,8 @@ def idct8():
 # Prediction + residual, clipped, goes straight into the deblocking's wave tiles (8_8_8_8 integer stream, an element
 # holds 4 pixels of a row in reverse order).
 # Constants: c0 export stream (tiles), c1 W = (first job element, residual base element, tile base, -), c2 (0, 1, 0, 0),
-# c3 R = (macroblocks per row, 1 / that, last x, last y of the plane), c4 D = (1 / texture width, 1 / height, plane, -),
+# c3 R = (macroblocks per row, 1 / that, last x, last y of the plane), c4 D = (1 / texture width, 1 / height, plane,
+# reference: 0 the frame, 1 its top field, 2 its bottom field: every second row, clamped in the field = FFmpeg),
 # c5 WT = explicit weighted prediction (weight, offset << denominator + rounding, 2^denominator, -); (1, 0, 1) = off.
 # Residual stream: FLOAT4 (normal0), element mb * 96 + block * 4 + x holds rows 0-3 of column x (gpu_idct).
 MC_HEAD = """float4 ExportBase : register( c0 );
@@ -117,7 +118,12 @@ float4 WT : register( c5 );
 sampler2D Ref : register( s0 );
 float P( float x, float y )
 {
-  x = clamp( x, 0, R.z ); y = clamp( y, 0, R.w );
+  x = clamp( x, 0, R.z );
+#if MBAFF
+  y = D.w > 0.5 ? 2 * clamp( y, 0, ( R.w - 1 ) * 0.5 ) + D.w - 1 : clamp( y, 0, R.w );
+#else
+  y = clamp( y, 0, R.w );
+#endif
   return floor( tex2Dlod( Ref, float4( ( x + 0.5 ) * D.x, ( y + 0.5 ) * D.y, 0, 0 ) ).r * 255 + 0.5 );
 }
 float B( float v, float k ) { return floor( v / k ) - 2 * floor( v / ( 2 * k ) ); }
@@ -196,11 +202,20 @@ def export_rows(dst):
             " mov eM2, px2.wzyx\n mov eM3, px3.wzyx\n };\n" % dst)
 
 
+def export_rows_f(dst, fld):
+    """export_rows; the MBAFF variant row by row: a field macroblock (fld 1) has every second row of the tile."""
+    s = "#if MBAFF\n  if( %s > 0.5 )\n  {\n" % fld
+    for r in range(4):
+        s += "    float ed%d = %s + %d;\n" % (r, dst, 2 * r)
+        s += "    asm { alloc export=2\n mad eA, ed%d, K01, ExportBase\n mov eM0, px%d.wzyx\n };\n" % (r, r)
+    return s + "  }\n  else\n#endif\n  {\n" + export_rows(dst) + "  }\n"
+
+
 def bi_combine(dest):
     """Bi-prediction, second pass: the first prediction (list 0) is in the tiles at dest; FFmpeg's
     biweight_h264_pixels / avg: clip((p0 * w0 + p1 * w1 + offset) >> (denominator + 1)), jw = (w0, w1, offset,
     2^(denominator + 1)) from the job."""
-    s = "".join("  float ti%d = %s + %d;\n  float4 t%d;\n  asm { vfetch t%d, ti%d, texcoord0 };\n" % (r, dest, r, r, r, r)
+    s = "".join("  float ti%d = %s + %d * rs;\n  float4 t%d;\n  asm { vfetch t%d, ti%d, texcoord0 };\n" % (r, dest, r, r, r, r)
                 for r in range(4))
     return s + "".join("  px%d = clamp( floor( ( t%d.wzyx * jw.x + px%d * jw.y + jw.z ) / jw.w ), 0, 255 );\n" % (r, r, r)
                        for r in range(4))
@@ -226,11 +241,18 @@ def mc_luma(c, bi=False):
     s += ("  float mb = jq.z;\n"
           "  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
           "  float bx = B( blk, 1 ) + 2 * B( blk, 4 ), by = B( blk, 2 ) + 2 * floor( blk / 8 );\n"
-          "  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;\n")
+          "#if MBAFF\n"
+          "  float fld = B( jq.w, 256 ), par = fld * B( my, 1 ), rs = fld + 1;\n"
+          "  float yb = fld > 0.5 ? ( my - par ) * 16 + 8 * by + par : my * 16 + 4 * by, ty = floor( yb / 16 );\n"
+          "  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 64 + bx * 16 + yb - 16 * ty;\n"
+          "#else\n"
+          "  float fld = 0, rs = 1;\n"
+          "  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;\n"
+          "#endif\n")
     s += bi_combine("dest") if bi else weight()
     s += "  float rb = W.y + mb * 96 + blk * 4;\n"
     s += add_residual("rb", "has")
-    return s + export_rows("dest") + "}\n"
+    return s + export_rows_f("dest", "fld") + "}\n"
 
 
 def mc_chroma(bi=False):
@@ -255,17 +277,28 @@ void main( int index : INDEX )
     if bi:
         s += ("  float4 jb, jr;\n  asm { vfetch jb, jn, position2 };\n  asm { vfetch jr, jn, position3 };\n"
               "  float4 jw = D.z < 0.5 ? jb : jr;\n")
-    s += """  float4 b0 = C2x2( jc.x, jc.y ), b1 = C2x2( jc.x + 16, jc.y ), b2 = C2x2( jc.x, jc.y + 16 ), b3 = C2x2( jc.x + 16, jc.y + 16 );
+    s += """  float mb = jc.z, quad = B( jc.w, 1 ) + 2 * B( jc.w, 2 ), has = D.z < 0.5 ? B( jc.w, 64 ) : B( jc.w, 128 );
+  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+#if MBAFF
+  float fld = B( jc.w, 256 ), par = fld * B( my, 1 ), rs = fld + 1;
+  float cy = jc.y + fld * 2 * ( par - ( D.w - 1 ) );    /* FFmpeg: another parity's field is 2 eighths off */
+#else
+  float fld = 0, rs = 1, cy = jc.y;
+#endif
+  float4 b0 = C2x2( jc.x, cy ), b1 = C2x2( jc.x + 16, cy ), b2 = C2x2( jc.x, cy + 16 ), b3 = C2x2( jc.x + 16, cy + 16 );
   float4 px0 = float4( b0.x, b0.y, b1.x, b1.y ), px1 = float4( b0.z, b0.w, b1.z, b1.w );
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
-  float mb = jc.z, quad = B( jc.w, 1 ) + 2 * B( jc.w, 2 ), has = D.z < 0.5 ? B( jc.w, 64 ) : B( jc.w, 128 );
-  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+#if MBAFF
+  float yb = fld > 0.5 ? ( my - par ) * 8 + 8 * floor( quad / 2 ) + par : my * 8 + 4 * floor( quad / 2 ), ty = floor( yb / 8 );
+  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 16 + B( quad, 1 ) * 8 + yb - 8 * ty;
+#else
   float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
+#endif
 """
     s += bi_combine("dest") if bi else weight()
     s += "  float rb = W.y + mb * 96 + ( 16 + D.z * 4 + quad ) * 4;\n"
     s += add_residual("rb", "has")
-    return s + export_rows("dest") + "}\n"
+    return s + export_rows_f("dest", "fld") + "}\n"
 
 
 # Intra prediction (dependent levels: the CPU sorts the blocks by level, one export step per level). Neighbours come
@@ -282,7 +315,11 @@ float4 K01 : register( c2 );
 float4 R : register( c3 );
 float B( float v, float k ) { return floor( v / k ) - 2 * floor( v / ( 2 * k ) ); }
 static float gF, gMy, gP;
+#if MBAFF
 float FY( float Y, float h ) { return gF > 0.5 ? ( gMy - gP ) * h + 2 * ( Y - gMy * h ) + gP : Y; }
+#else
+float FY( float Y, float h ) { return Y; }
+#endif
 float TileL( float X, float Y )
 {
   Y = FY( Y, 16 );
@@ -304,7 +341,11 @@ void main( int index : INDEX )
   float4 jq;
   asm { vfetch jq, jn, position0 };
   float mb = jq.x, my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
+#if MBAFF
   gF = B( jq.w, 4 ); gMy = my; gP = B( my, 1 );
+#else
+  gF = 0; gMy = my; gP = 0;
+#endif
 """
 PIX = "wzyx"                    # pixel k of a fetched element
 
@@ -326,12 +367,7 @@ def rows_out(pred, ox, oy, blk, has, dest, tag):
     s += "    float rb = mb * 96 + ( %s ) * 4;\n" % blk
     s += add_residual("rb", has)
     s += "    float dest = %s;\n" % dest
-    s += "    if( gF > 0.5 )\n    {\n"   # a field macroblock's rows are every second row of the tile
-    for r in range(4):
-        s += "      float ed%d = dest + %d;\n" % (r, 2 * r)
-        s += "      asm { alloc export=2\n mad eA, ed%d, K01, ExportBase\n mov eM0, px%d.wzyx\n };\n" % (r, r)
-    s += "    }\n    else\n    {\n  " + export_rows("dest") + "    }\n"
-    return s + "  }\n"
+    return s + export_rows_f("dest", "gF") + "  }\n"
 
 
 def pred8x8l_tables():
@@ -561,12 +597,14 @@ def main():
             sys.exit("%s: %d fetches (limit 30)" % (name, fetches))
         with open(os.path.join(OUT, name + ".hlsl"), "w", newline="\n") as f:
             f.write(src)
-        r = subprocess.run([FXC, "/nologo", "/T", "vs_3_0", "/Vn", "g_vs_" + name, "/Fh", name + ".h", name + ".hlsl"],
-                           cwd=OUT, capture_output=True, text=True)
-        if r.returncode:
-            print(r.stdout[-2000:], r.stderr[-2000:])
-            sys.exit("fxc failed: " + name)
-        print("ok", name, fetches, "fetches")
+        variants = [(name, [])] + ([(name + "_f", ["/D", "MBAFF=1"])] if "MBAFF" in src else [])
+        for vn, defs in variants:
+            r = subprocess.run([FXC, "/nologo", "/T", "vs_3_0"] + defs + ["/Vn", "g_vs_" + vn, "/Fh", vn + ".h",
+                               name + ".hlsl"], cwd=OUT, capture_output=True, text=True)
+            if r.returncode:
+                print(r.stdout[-2000:], r.stderr[-2000:])
+                sys.exit("fxc failed: " + vn)
+        print("ok", name, fetches, "fetches", "+ MBAFF variant" if len(variants) > 1 else "")
 
 
 if __name__ == "__main__":

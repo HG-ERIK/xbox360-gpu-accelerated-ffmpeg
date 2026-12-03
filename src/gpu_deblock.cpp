@@ -13,6 +13,58 @@
 #include <stdarg.h>
 
 #include "shaders/db_luma_v.h"
+#include "shaders/dec_mc_luma0_f.h"
+#include "shaders/dec_mc_luma1_f.h"
+#include "shaders/dec_mc_luma2_f.h"
+#include "shaders/dec_mc_luma3_f.h"
+#include "shaders/dec_mc_luma4_f.h"
+#include "shaders/dec_mc_luma5_f.h"
+#include "shaders/dec_mc_chroma_f.h"
+#include "shaders/dec_mcbi_luma0_f.h"
+#include "shaders/dec_mcbi_luma1_f.h"
+#include "shaders/dec_mcbi_luma2_f.h"
+#include "shaders/dec_mcbi_luma3_f.h"
+#include "shaders/dec_mcbi_luma4_f.h"
+#include "shaders/dec_mcbi_luma5_f.h"
+#include "shaders/dec_mcbi_chroma_f.h"
+#include "shaders/dec_i16_m0_f.h"
+#include "shaders/dec_i16_m1_f.h"
+#include "shaders/dec_i16_m2_f.h"
+#include "shaders/dec_i16_m3_f.h"
+#include "shaders/dec_i16_m4_f.h"
+#include "shaders/dec_i16_m5_f.h"
+#include "shaders/dec_i16_m6_f.h"
+#include "shaders/dec_i8_m0_f.h"
+#include "shaders/dec_i8_m1_f.h"
+#include "shaders/dec_i8_m2_f.h"
+#include "shaders/dec_i8_m3_f.h"
+#include "shaders/dec_i8_m4_f.h"
+#include "shaders/dec_i8_m5_f.h"
+#include "shaders/dec_i8_m6_f.h"
+#include "shaders/dec_i8_m7_f.h"
+#include "shaders/dec_i8_m8_f.h"
+#include "shaders/dec_i8_m9_f.h"
+#include "shaders/dec_i8_m10_f.h"
+#include "shaders/dec_i8_m11_f.h"
+#include "shaders/dec_c8_m0_f.h"
+#include "shaders/dec_c8_m1_f.h"
+#include "shaders/dec_c8_m2_f.h"
+#include "shaders/dec_c8_m3_f.h"
+#include "shaders/dec_c8_m4_f.h"
+#include "shaders/dec_c8_m5_f.h"
+#include "shaders/dec_c8_m6_f.h"
+#include "shaders/dec_i4_m0_f.h"
+#include "shaders/dec_i4_m1_f.h"
+#include "shaders/dec_i4_m2_f.h"
+#include "shaders/dec_i4_m3_f.h"
+#include "shaders/dec_i4_m4_f.h"
+#include "shaders/dec_i4_m5_f.h"
+#include "shaders/dec_i4_m6_f.h"
+#include "shaders/dec_i4_m7_f.h"
+#include "shaders/dec_i4_m8_f.h"
+#include "shaders/dec_i4_m9_f.h"
+#include "shaders/dec_i4_m10_f.h"
+#include "shaders/dec_i4_m11_f.h"
 #include "shaders/db_luma_h.h"
 #include "shaders/db_luma_vs.h"
 #include "shaders/db_luma_hs.h"
@@ -106,6 +158,7 @@ extern GpuSliceRefs ff_h264_gpujob_slices[256];
 extern uint8_t *ff_h264_gpujob_refidx1;
 extern int16_t *ff_h264_gpujob_mv1;
 extern int16_t ff_h264_gpujob_implicit[64][32][32];
+extern int16_t ff_h264_gpujob_implicitf[64][2][32][32];
 extern int ff_h264_gpujob_has_b;
 extern uint8_t *ff_h264_gpujob_field;
 extern int ff_h264_gpujob_mbaff;
@@ -139,15 +192,15 @@ bool g_gpuEdges;
  * picture (L8 textures), the residual of the GPU IDCT added, and written into the tiles over the copied-in pixels. */
 int g_mcl, g_mcc;                   /* job lists: luma 4x4 (16 bytes, by fraction class), chroma quadrants (32 bytes) */
 const int MAXSETS = 16;              /* output plane sets */
-const int MAXREF = 32;
-const int K1 = MAXREF * 6;          /* MC job groups: reference index * 6 + fraction class, per kind: */
+const int MAXREF = 64;               /* MC reference slots: 0-31 frames; MBAFF field macroblocks 32 + 2 x frame + parity */
+const int K1 = MAXREF * 6;          /* MC job groups: reference slot * 6 + fraction class, per kind: */
 const int MCK = 4 * K1 + 1;         /* list 0, list 1, bi first pass (list 0), bi second pass (list 1); [MCK - 1] */
 BYTE *g_refIdx, *g_refIdx1;         /* [macroblock][quadrant]: list 0 / 1 reference index (FFmpeg, CPU only) */
 short *g_mv1;                       /* [macroblock][16][2]: list 1 motion vectors (CPU only) */
 int g_bmask;                        /* 4 bytes per macroblock after the reference sets: B strengths (bmasks) */
 bool g_useMask;                     /* this picture's edges take the motion strengths from g_bmask */
 IDirect3DVertexDeclaration9 *g_biDecl;
-IDirect3DVertexShader9 *g_biVs[7];
+IDirect3DVertexShader9 *g_biVs[7], *g_biVsF[7];      /* F: the MBAFF variants (field macroblocks) */
 int g_mcCount[MCK], g_mcFirst[MCK];
 int g_refs;                         /* 4 bytes per macroblock after the records: each quadrant's reference set */
 const void *g_resMem;
@@ -155,7 +208,7 @@ bool g_full;                        /* parse-only FFmpeg: no copy in or out, the
 DWORD g_resBytes;
 IDirect3DVertexBuffer9 g_resVb;
 IDirect3DVertexDeclaration9 *g_mcDecl;
-IDirect3DVertexShader9 *g_mcVs[7];
+IDirect3DVertexShader9 *g_mcVs[7], *g_mcVsF[7];
 /* Output plane sets (detile target, read by later pictures' MC and by the display). Parse-only mode: FFmpeg gives
  * each picture a set no reference uses (ff_h264_gpujob_cur_set); else three in turn, the previous one the reference.
  * g_last: the newest finished picture (shown), g_prev: the one before. */
@@ -175,7 +228,7 @@ struct InJob { int key; short j[4]; } *g_inTmp;
 short g_mbLevel[120 * 68];           /* per macroblock: its last intra level (0: inter) */
 BYTE *g_field;                      /* per macroblock: 1 = field macroblock (MBAFF), written by the parse */
 IDirect3DVertexDeclaration9 *g_inDecl;
-IDirect3DVertexShader9 *g_inVs[IN_SHADERS];
+IDirect3DVertexShader9 *g_inVs[IN_SHADERS], *g_inVsF[IN_SHADERS];
 }
 int gpu_deblock_test;
 namespace {
@@ -450,14 +503,18 @@ int McClass(const short *mv)
 int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad);
 
 /* Bi-prediction weights of plane p (0 luma, 1 Cb, 2 Cr) for the second pass, FFmpeg's biweight_h264_pixels:
- * (w0, w1, ((o + 1) | 1) << d, 2^(d + 1)); implicit: d 5, w1 = 64 - w0; none: the average. */
-void BiWeights(const GpuSliceRefs *t, int r0, int r1, int p, int slice, short *out)
+ * (w0, w1, ((o + 1) | 1) << d, 2^(d + 1)); implicit: d 5, w1 = 64 - w0; none: the average. r0, r1: MC slots;
+ * par: an MBAFF field macroblock's parity (its implicit weights are per field), else -1. */
+void BiWeights(const GpuSliceRefs *t, int r0, int r1, int p, int slice, int par, short *out)
 {
     int w0 = 1, w1 = 1, o = 0, dn = 0;
     if (t && t->weight == 2) {
-        w0 = ff_h264_gpujob_implicit[slice & 63][r0][r1];
+        w0 = par < 0 ? ff_h264_gpujob_implicit[slice & 63][r0][r1] : ff_h264_gpujob_implicitf[slice & 63][par][r0 - 32][r1 - 32];
         w1 = 64 - w0;
         dn = 5;
+    } else if (t && t->weight == 1 && par >= 0) {
+        BiWeights(t, (r0 - 32) >> 1, (r1 - 32) >> 1, p, slice, -1, out);     /* a field takes its frame's weights */
+        return;
     } else if (t && t->weight == 1) {
         dn = p ? t->cdenom : t->ldenom;
         w0 = p ? t->cw[0][r0][p - 1][0] : t->lw[0][r0][0];
@@ -484,18 +541,26 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
     static short key[8160 * 8];
     int nbad = 0;
     memset(cnt, 0, MCK * sizeof(int));
+    const bool mbaff = ff_h264_gpujob_mbaff && g_field;
     for (int mb = first; mb < first + n; mb++) {
         if (!(mb & 1)) __dcbt(256, &rec[mb]);
         if (rec[mb].intra)
             continue;
+        const int fld = mbaff ? g_field[mb] : 0, par = (mb / g_mbw) & 1;
         for (int q = 0; q < 4; q++) {
             int b = (q >> 1) * 8 + (q & 1) * 2;
             int r0 = tab ? g_refIdx[mb * 4 + q] : 0, r1 = tab ? g_refIdx1[mb * 4 + q] : 255;
             bool u0 = r0 != 255, u1 = r1 != 255;
-            if ((u0 && (r0 >= MAXREF || tab && (tab->set[0][r0] < 0 || tab->set[0][r0] >= g_nsets))) ||
-                (u1 && (r1 >= MAXREF || tab->set[1][r1] < 0 || tab->set[1][r1] >= g_nsets)) || (!u0 && !u1)) {
+            /* a field macroblock's index counts fields: frame index >> 1, the same parity first */
+            int f0 = fld && u0 ? r0 >> 1 : r0, f1 = fld && u1 ? r1 >> 1 : r1;
+            if ((u0 && (f0 >= 32 || tab && (tab->set[0][f0] < 0 || tab->set[0][f0] >= g_nsets))) ||
+                (u1 && (f1 >= 32 || tab->set[1][f1] < 0 || tab->set[1][f1] >= g_nsets)) || (!u0 && !u1)) {
                 nbad++;
-                u0 = true; u1 = false; r0 = 0;
+                u0 = true; u1 = false; r0 = f0 = 0;
+            }
+            if (fld) {                  /* slots: 32 + 2 x frame + the reference field's parity */
+                if (u0) r0 = 32 + 2 * f0 + ((r0 & 1) ^ par);
+                if (u1) r1 = 32 + 2 * f1 + ((r1 & 1) ^ par);
             }
             const short *m1 = g_mv1 + (mb * 16 + b) * 2;
             if (u0) {
@@ -542,22 +607,23 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
             int k0 = key[mb * 8 + q * 2], k1 = key[mb * 8 + q * 2 + 1];
             int flags = q + 4 * ((c0 >> (4 * q)) & 15) + 64 * ((c1 >> q) & 1) + 128 * ((c1 >> (4 + q)) & 1);
             const short *mv = k0 >= K1 && k0 < 2 * K1 ? g_mv1 + (mb * 16 + b) * 2 : r->mv[b];
+            const int fld = mbaff ? g_field[mb] : 0, y0 = fld ? (my >> 1) * 16 : my * 16;  /* field: field rows */
             short *j = L + 4 * w[k0]++;
             j[0] = (short)((mx * 16 + (q & 1) * 8) * 4 + mv[0]);
-            j[1] = (short)((my * 16 + (q >> 1) * 8) * 4 + mv[1]);
+            j[1] = (short)((y0 + (q >> 1) * 8) * 4 + mv[1]);
             j[2] = (short)mb;
-            j[3] = (short)(k1 >= 0 ? q : flags);        /* first pass of a bi-prediction: no residual */
+            j[3] = (short)((k1 >= 0 ? q : flags) + 256 * fld);  /* first pass of a bi-prediction: no residual */
             if (k1 < 0)
                 continue;
             const short *m1 = g_mv1 + (mb * 16 + b) * 2;
             int r0 = (k0 - 2 * K1) / 6, r1 = (k1 - 3 * K1) / 6;
             short *jb = BL + 16 * w[k1]++;
             jb[0] = (short)((mx * 16 + (q & 1) * 8) * 4 + m1[0]);
-            jb[1] = (short)((my * 16 + (q >> 1) * 8) * 4 + m1[1]);
+            jb[1] = (short)((y0 + (q >> 1) * 8) * 4 + m1[1]);
             jb[2] = (short)mb;
-            jb[3] = (short)flags;
+            jb[3] = (short)(flags + 256 * fld);
             for (int p = 0; p < 3; p++)
-                BiWeights(tab, r0, r1, p, rec[mb].slice, jb + 4 + 4 * p);
+                BiWeights(tab, r0, r1, p, rec[mb].slice, fld ? my & 1 : -1, jb + 4 + 4 * p);
         }
     }
     *bad += nbad;
@@ -596,6 +662,8 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
      * second pass (list 1, combined with the first from the tiles). */
     const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[((const Rec *)(g_mem + g_rec * 4))[base / 4].slice & 255]
                                      : NULL;
+    IDirect3DVertexShader9 *const *mcv = ff_h264_gpujob_mbaff ? g_mcVsF : g_mcVs;
+    IDirect3DVertexShader9 *const *biv = ff_h264_gpujob_mbaff ? g_biVsF : g_biVs;
     for (int g = 0; g < 4; g++) {
         int list = g == 1 || g == 3, any = 0;
         for (int k = g * K1; k < (g + 1) * K1; k++)
@@ -615,16 +683,18 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
                 jobs += cnt[k0 + c];
             if (!jobs)
                 continue;
-            int set = tab ? tab->set[list][ri] : (g_last < 0 ? g_cur : g_last);
+            const int fr = ri < 32 ? ri : (ri - 32) >> 1;     /* frame index; a field slot: its frame's weights */
+            const float fm = ri < 32 ? 0.0f : (float)(1 + (ri & 1));   /* 1 top field, 2 bottom field */
+            int set = tab ? tab->set[list][fr] : (g_last < 0 ? g_cur : g_last);
             IDirect3DTexture9 *ref = g_setTex[set];
             float first = g == 3 ? (float)(g_mcc / 8 + base) : (float)(g_mcl / 2 + base);
             float r[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)(g_w - 1), (float)(g_h - 1) };
-            float dm[4] = { 1.0f / (float)g_w, 1.0f / (float)g_h, 0, 0 };
+            float dm[4] = { 1.0f / (float)g_w, 1.0f / (float)g_h, 0, fm };
             float wl[4] = { 1, 0, 1, 0 };
             if (tab && g < 2 && tab->weight == 1) {    /* FFmpeg's weight_h264_pixels: (p * w + o << d + round) >> d */
                 int dn = tab->ldenom;
-                wl[0] = tab->lw[list][ri][0];
-                wl[1] = (float)((tab->lw[list][ri][1] << dn) + (dn ? 1 << (dn - 1) : 0));
+                wl[0] = tab->lw[list][fr][0];
+                wl[1] = (float)((tab->lw[list][fr][1] << dn) + (dn ? 1 << (dn - 1) : 0));
                 wl[2] = (float)(1 << dn);
             }
             d->SetVertexShaderConstantF(3, r, 1);
@@ -636,20 +706,20 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
                     continue;
                 float w[4] = { first + fst[k0 + c], 0, (float)g_lumaBase, 0 };
                 d->SetVertexShaderConstantF(1, w, 1);
-                d->SetVertexShader(g == 3 ? g_biVs[c] : g_mcVs[c]);
+                d->SetVertexShader(g == 3 ? biv[c] : mcv[c]);
                 d->DrawPrimitive(D3DPT_POINTLIST, 0, cnt[k0 + c] * 4);
             }
             float rc[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)(g_w / 2 - 1), (float)(g_h / 2 - 1) };
             d->SetVertexShaderConstantF(3, rc, 1);
-            d->SetVertexShader(g == 3 ? g_biVs[6] : g_mcVs[6]);
+            d->SetVertexShader(g == 3 ? biv[6] : mcv[6]);
             for (int p = 0; p < 2; p++) {
                 float w[4] = { first + fst[k0], 0, (float)(g_chromaBase + p * g_cplane), 0 };
-                float dc[4] = { 2.0f / (float)g_w, 2.0f / (float)g_h, (float)p, 0 };
+                float dc[4] = { 2.0f / (float)g_w, 2.0f / (float)g_h, (float)p, fm };
                 float wc[4] = { 1, 0, 1, 0 };
                 if (tab && g < 2 && tab->wchroma == 1) {
                     int dn = tab->cdenom;
-                    wc[0] = tab->cw[list][ri][p][0];
-                    wc[1] = (float)((tab->cw[list][ri][p][1] << dn) + (dn ? 1 << (dn - 1) : 0));
+                    wc[0] = tab->cw[list][fr][p][0];
+                    wc[1] = (float)((tab->cw[list][fr][p][1] << dn) + (dn ? 1 << (dn - 1) : 0));
                     wc[2] = (float)(1 << dn);
                 }
                 d->SetVertexShaderConstantF(1, w, 1);
@@ -848,7 +918,7 @@ void IntraLevel(D3DDevice *d, int L, int *first)
             continue;
         float w[4] = { (float)(g_inj / 4 + *first), 0, (float)g_lumaBase, (float)g_chromaBase };
         d->SetVertexShaderConstantF(1, w, 1);
-        d->SetVertexShader(g_inVs[k]);
+        d->SetVertexShader((ff_h264_gpujob_mbaff ? g_inVsF : g_inVs)[k]);
         d->DrawPrimitive(D3DPT_POINTLIST, 0, c[k]);
         *first += c[k];
     }
@@ -912,11 +982,16 @@ void Release()
 {
     for (int i = 0; i < 16; i++)
         if (g_vs[i]) { g_vs[i]->Release(); g_vs[i] = NULL; }
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 7; i++) {
         if (g_mcVs[i]) { g_mcVs[i]->Release(); g_mcVs[i] = NULL; }
+        if (g_mcVsF[i]) { g_mcVsF[i]->Release(); g_mcVsF[i] = NULL; }
+        if (g_biVsF[i]) { g_biVsF[i]->Release(); g_biVsF[i] = NULL; }
+    }
     if (g_mcDecl) { g_mcDecl->Release(); g_mcDecl = NULL; }
-    for (int i = 0; i < IN_SHADERS; i++)
+    for (int i = 0; i < IN_SHADERS; i++) {
         if (g_inVs[i]) { g_inVs[i]->Release(); g_inVs[i] = NULL; }
+        if (g_inVsF[i]) { g_inVsF[i]->Release(); g_inVsF[i] = NULL; }
+    }
     if (g_inDecl) { g_inDecl->Release(); g_inDecl = NULL; }
     free(g_cell); free(g_inCount); free(g_inTmp);
     g_cell = g_inCount = NULL;
@@ -1454,8 +1529,9 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
         ok = SUCCEEDED(d->CreateVertexShader(vs[i], &g_vs[i])) && ok;
     const DWORD *mvs[7] = { g_vs_dec_mc_luma0, g_vs_dec_mc_luma1, g_vs_dec_mc_luma2, g_vs_dec_mc_luma3, g_vs_dec_mc_luma4,
                             g_vs_dec_mc_luma5, g_vs_dec_mc_chroma };
+    const DWORD *mvsF[7] = { g_vs_dec_mc_luma0_f, g_vs_dec_mc_luma1_f, g_vs_dec_mc_luma2_f, g_vs_dec_mc_luma3_f, g_vs_dec_mc_luma4_f, g_vs_dec_mc_luma5_f, g_vs_dec_mc_chroma_f };
     for (int i = 0; i < 7; i++)
-        ok = SUCCEEDED(d->CreateVertexShader(mvs[i], &g_mcVs[i])) && ok;
+        ok = SUCCEEDED(d->CreateVertexShader(mvs[i], &g_mcVs[i])) && SUCCEEDED(d->CreateVertexShader(mvsF[i], &g_mcVsF[i])) && ok;
     D3DVERTEXELEMENT9 mel[5] = {
         { 0, 0, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
         { 0, 8, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 1 },
@@ -1467,8 +1543,9 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     ok = g_mcDecl && ok;
     const DWORD *bvs[7] = { g_vs_dec_mcbi_luma0, g_vs_dec_mcbi_luma1, g_vs_dec_mcbi_luma2, g_vs_dec_mcbi_luma3,
                             g_vs_dec_mcbi_luma4, g_vs_dec_mcbi_luma5, g_vs_dec_mcbi_chroma };
+    const DWORD *bvsF[7] = { g_vs_dec_mcbi_luma0_f, g_vs_dec_mcbi_luma1_f, g_vs_dec_mcbi_luma2_f, g_vs_dec_mcbi_luma3_f, g_vs_dec_mcbi_luma4_f, g_vs_dec_mcbi_luma5_f, g_vs_dec_mcbi_chroma_f };
     for (int i = 0; i < 7; i++)
-        ok = SUCCEEDED(d->CreateVertexShader(bvs[i], &g_biVs[i])) && ok;
+        ok = SUCCEEDED(d->CreateVertexShader(bvs[i], &g_biVs[i])) && SUCCEEDED(d->CreateVertexShader(bvsF[i], &g_biVsF[i])) && ok;
     D3DVERTEXELEMENT9 bel[7] = {
         { 0, 0, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
         { 0, 8, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 1 },
@@ -1486,8 +1563,9 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
         g_vs_dec_i8_m7, g_vs_dec_i8_m8, g_vs_dec_i8_m9, g_vs_dec_i8_m10, g_vs_dec_i8_m11,
         g_vs_dec_c8_m0, g_vs_dec_c8_m1, g_vs_dec_c8_m2, g_vs_dec_c8_m3, g_vs_dec_c8_m4, g_vs_dec_c8_m5, g_vs_dec_c8_m6,
         g_vs_dec_i4_m0, g_vs_dec_i4_m1, g_vs_dec_i4_m2, g_vs_dec_i4_m3, g_vs_dec_i4_m4, g_vs_dec_i4_m5, g_vs_dec_i4_m6, g_vs_dec_i4_m7, g_vs_dec_i4_m8, g_vs_dec_i4_m9, g_vs_dec_i4_m10, g_vs_dec_i4_m11 };
+    const DWORD *ivsF[IN_SHADERS] = { g_vs_dec_i16_m0_f, g_vs_dec_i16_m1_f, g_vs_dec_i16_m2_f, g_vs_dec_i16_m3_f, g_vs_dec_i16_m4_f, g_vs_dec_i16_m5_f, g_vs_dec_i16_m6_f, g_vs_dec_i8_m0_f, g_vs_dec_i8_m1_f, g_vs_dec_i8_m2_f, g_vs_dec_i8_m3_f, g_vs_dec_i8_m4_f, g_vs_dec_i8_m5_f, g_vs_dec_i8_m6_f, g_vs_dec_i8_m7_f, g_vs_dec_i8_m8_f, g_vs_dec_i8_m9_f, g_vs_dec_i8_m10_f, g_vs_dec_i8_m11_f, g_vs_dec_c8_m0_f, g_vs_dec_c8_m1_f, g_vs_dec_c8_m2_f, g_vs_dec_c8_m3_f, g_vs_dec_c8_m4_f, g_vs_dec_c8_m5_f, g_vs_dec_c8_m6_f, g_vs_dec_i4_m0_f, g_vs_dec_i4_m1_f, g_vs_dec_i4_m2_f, g_vs_dec_i4_m3_f, g_vs_dec_i4_m4_f, g_vs_dec_i4_m5_f, g_vs_dec_i4_m6_f, g_vs_dec_i4_m7_f, g_vs_dec_i4_m8_f, g_vs_dec_i4_m9_f, g_vs_dec_i4_m10_f, g_vs_dec_i4_m11_f };
     for (int i = 0; i < IN_SHADERS; i++)
-        ok = SUCCEEDED(d->CreateVertexShader(ivs[i], &g_inVs[i])) && ok;
+        ok = SUCCEEDED(d->CreateVertexShader(ivs[i], &g_inVs[i])) && SUCCEEDED(d->CreateVertexShader(ivsF[i], &g_inVsF[i])) && ok;
     D3DVERTEXELEMENT9 iel[4] = {
         { 0, 0, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
         { 1, 0, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0 },
