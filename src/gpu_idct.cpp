@@ -210,7 +210,7 @@ bool gpu_idct_open(int width, int height)
     g_size = g_offRes + (DWORD)(g_mbs + 1) * 384 * 4;      /* + the spare macroblock of the chunk fill */
     g_set = 0;
     g_fence[0] = g_fence[1] = 0;
-    g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 4096, PAGE_READWRITE);
+    g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES);
     if (!g_mem)
         return false;
     memset(g_mem, 0, g_size);

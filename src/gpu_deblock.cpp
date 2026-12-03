@@ -1355,7 +1355,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_bufSet = 0;
     g_setFence[0] = g_setFence[1] = 0;
     g_size = (DWORD)(extra + g_inEnd - g_rec) * 4 + 4096;
-    g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 4096, PAGE_READWRITE);
+    g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES);
     g_pmem = (BYTE *)XPhysicalAlloc((DWORD)g_nsets * g_setSize * 4, MAXULONG_PTR, 4096, PAGE_READWRITE);
     if (!g_mem || !g_pmem || g_size > 32 * 1024 * 1024) {
         Release();
@@ -1528,6 +1528,12 @@ void gpu_deblock_discard(void)
     g_done = ff_h264_deblock_frames;
 }
 
+void gpu_deblock_masks(void)
+{
+    if (g_mem && g_full && ff_h264_gpujob_has_b)
+        ff_h264_gpujob_bmasks(g_mem + g_bmask * 4);
+}
+
 bool gpu_deblock_frame(struct gpu_deblock_times *t)
 {
     memset(t, 0, sizeof(*t));
@@ -1538,9 +1544,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
     uint8_t *planes[3] = { ff_h264_deblock_plane[0], ff_h264_deblock_plane[1], ff_h264_deblock_plane[2] };
     int linesize[3] = { ff_h264_deblock_linesize[0], ff_h264_deblock_linesize[1], ff_h264_deblock_linesize[1] };
     LARGE_INTEGER t0 = Now();
-    g_useMask = g_full && ff_h264_gpujob_has_b;
-    if (g_useMask)
-        ff_h264_gpujob_bmasks(g_mem + g_bmask * 4);
+    g_useMask = g_full && ff_h264_gpujob_has_b;     /* gpu_deblock_masks made them */
     if (g_gpuEdges)
         FlushLines(g_mem + g_rec * 4, g_mbs * 88);  /* the records and reference sets; CopyIn's Flush syncs */
     else

@@ -73,6 +73,8 @@ static void begin_picture(void)
 static int end_picture(int ret, int *got)
 {
     struct gpu_deblock_times t;
+    if (ret >= 0)
+        gpu_deblock_masks();                /* on the slice threads, while the feeder sends the last slices */
     gpu_deblock_sync();
     if (!gpu_idct_run() && ret >= 0)
         ret = -1;

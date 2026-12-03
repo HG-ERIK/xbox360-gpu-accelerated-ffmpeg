@@ -11,24 +11,30 @@
   planes are in `AVFrame.data[3]` (X360HwPicture). Bench and player use only FFmpeg's own calls. The GPU decoder
   opens inside the first decode call, so that call takes about 90 ms (720p) or 180 ms (1080p) longer.
 
-Worst and 99th percentile parse time per picture (bench, 300 pictures, 3 runs):
+- CPU end stage: the B pictures' motion vector edge masks are cheaper (one block for a uniform macroblock) and
+  run while the feeder sends the last slices; the job fill reads FFmpeg's caches, not the tables just written.
 
-| Clip | avg | p99 | max |
-|---|---|---|---|
-| 1080p B 15 Mbit/s | 28.5 | 40.9 | 76.1 |
-| 1080p B 25 Mbit/s | 26.9 | 37.7 | 68.1 |
-| 1080p P 25 Mbit/s | 18.5 | 31.2 | 66.6 |
-| 720p B (b_spatial) | 13.0 | 19.5 | 36.8 |
-| 720p P game clip | 11.5 | 18.0 | 35.4 |
-| 720p CAVLC High | 10.8 | 15.5 | 31.9 |
+Decode call time per access unit and wall time per picture, ms (bench, 300 pictures, 3 runs):
 
-The max is always the first picture (IDR plus about 13 ms of one-time table setup in FFmpeg).
+| Clip | avg | p99 | max | wall |
+|---|---|---|---|---|
+| 1080p B 15 Mbit/s | 24.8 | 40.6 | 180 | 24.8 |
+| 1080p B 25 Mbit/s | 23.1 | 37.2 | 171 | 23.2 |
+| 1080p P 25 Mbit/s | 19.4 | 31.1 | 171 | 21.0 |
+| 720p B (b_spatial) | 11.8 | 19.3 | 87 | 11.8 |
+| 720p P game clip | 12.1 | 18.0 | 85 | 12.2 |
+| 720p CAVLC High | 9.4 | 14.3 | 82 | 10.3 |
+
+The max is always the first picture: the GPU decoder opens inside that call.
 
 ## Not done
 
 - Long-term references and explicit weighted B: implemented, not tested (x264 cannot make such clips; needs the
   conformance bitstreams).
-- Interlaced (PAFF, MBAFF): not started.
+- Interlaced on the GPU: not done. Interlaced streams (frame_mbs_only_flag 0) decode in software: get_format
+  does not offer AV_PIX_FMT_X360 (checked with a 1080i MBAFF clip). PAFF test clips cannot be made locally (x264
+  encodes MBAFF only, Quick Sync does not start on the Dell): needs the conformance streams. MBAFF on the GPU is a
+  large job (macroblock-pair tiles, field motion compensation and intra neighbours, MBAFF deblocking).
 - 1080p60: not real time (the CPU parse is the limit).
 - Sub-8x8 motion partitions (4x4, 4x8, 8x4): the GPU path reports them as unsupported.
 

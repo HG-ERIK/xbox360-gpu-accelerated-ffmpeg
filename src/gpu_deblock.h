@@ -32,6 +32,9 @@ void gpu_deblock_close(void);
 /* Deblocks the picture FFmpeg decoded last, in place, once. Takes the device with gfx_begin(). False when no
  * new picture was decoded since the last call. */
 bool gpu_deblock_frame(struct gpu_deblock_times *t);
+/* The motion vector edge masks of a B picture (full decoding), on FFmpeg's slice threads. Before
+ * gpu_deblock_frame, once the slices are parsed. */
+void gpu_deblock_masks(void);
 /* Hash of the recorded edges (test only). */
 uint32_t gpu_deblock_hash(void);
 int gpu_deblock_mb_hashes(uint32_t *out, int max);

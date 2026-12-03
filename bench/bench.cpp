@@ -175,7 +175,8 @@ static void row_gpu(const app_clip *clip, bool check)
             LARGE_INTEGER t0 = app_now();
             int r = avcodec_decode_video2(c, f, &got, &pkt);
             LARGE_INTEGER t1 = app_now();
-            parse.add(app_ms(t0, t1));
+            if (i < clip->count)            /* the drain calls only hand out held pictures */
+                parse.add(app_ms(t0, t1));
             if (ms) ms[run * per + i] = (float)app_ms(t0, t1);
             n = run * per + i + 1;
             if (r == AVERROR_PATCHWELCOME) { unsupported = i; break; }
