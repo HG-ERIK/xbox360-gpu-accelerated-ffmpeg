@@ -614,8 +614,10 @@ def main():
         fetches = src.count("vfetch")
         if fetches > 30:
             sys.exit("%s: %d fetches (limit 30)" % (name, fetches))
-        with open(os.path.join(OUT, name + ".hlsl"), "w", newline="\n") as f:
-            f.write(src)
+        path = os.path.join(OUT, name + ".hlsl")
+        if not os.path.exists(path) or open(path).read() != src:    # same text, other line ends: left as checked out
+            with open(path, "w", newline="\n") as f:
+                f.write(src)
         variants = [(name, [])] + ([(name + "_f", ["/D", "MBAFF=1"])] if "MBAFF" in src else [])
         for vn, defs in variants:
             r = subprocess.run([FXC, "/nologo", "/T", "vs_3_0"] + defs + ["/Vn", "g_vs_" + vn, "/Fh", vn + ".h",
