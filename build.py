@@ -124,7 +124,15 @@ def ffmpeg_lib(name):
 
 
 def shaders():
-    """Compiles src/shaders/*.hlsl (vertex shaders with memexport) into headers next to them."""
+    """Compiles src/shaders/*.hlsl (vertex shaders with memexport) into headers next to them. The decoder shaders
+    and their MBAFF variants come from tools/gen_decode_shaders.py, run when its output is missing or older."""
+    gen = os.path.join(ROOT, "tools", "gen_decode_shaders.py")
+    probe = os.path.join(ROOT, "src", "shaders", "dec_mc_luma0_f.h")
+    if not os.path.exists(probe) or os.path.getmtime(probe) < os.path.getmtime(gen):
+        rc, out = run([sys.executable, gen])
+        if rc:
+            print("FAILED gen_decode_shaders\n" + out[-2000:])
+            return False
     ok = True
     for hlsl in glob.glob(os.path.join(ROOT, "src", "shaders", "*.hlsl")):
         name = os.path.splitext(os.path.basename(hlsl))[0]
