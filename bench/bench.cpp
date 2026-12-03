@@ -223,6 +223,7 @@ void __cdecl main()
     app_clip clip;
     app_log_file = fopen("game:\\bench.txt", "w");
     if (!app_init_display()) { app_log("no display\n"); return; }
+    x360hw_allow_interlaced(1);             /* the bench tests the GPU path on interlaced clips too */
     app_cpu_dsp();
     app_log("loading clip\n");
     bool loaded = app_load_clip("game:\\clip.h264", &clip);

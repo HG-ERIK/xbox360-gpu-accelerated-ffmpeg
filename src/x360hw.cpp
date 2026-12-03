@@ -7,6 +7,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 extern int ff_h264_gpujob_mode;
+extern int ff_h264_gpujob_interlaced;
 extern int ff_h264_slice_contexts;
 extern volatile long ff_h264_gpujob_bad;
 extern int ff_h264_gpujob_out_set;
@@ -170,6 +171,11 @@ enum AVPixelFormat x360hw_get_format(AVCodecContext *c, const enum AVPixelFormat
         if (*f == AV_PIX_FMT_X360 && open_gpu(c))
             return AV_PIX_FMT_X360;
     return avcodec_default_get_format(c, fmt);     /* skips hardware formats */
+}
+
+void x360hw_allow_interlaced(int on)
+{
+    ff_h264_gpujob_interlaced = on;
 }
 
 void x360hw_wait(const AVFrame *f)

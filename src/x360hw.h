@@ -48,6 +48,9 @@ void x360hw_unlock(void);
 /* AVCodecContext.get_format for FFmpeg's H.264 decoder: AV_PIX_FMT_X360 when the GPU decoder opens for the
  * stream's size (up to 1920x1088), else FFmpeg's default choice. */
 enum AVPixelFormat x360hw_get_format(struct AVCodecContext *c, const enum AVPixelFormat *fmt);
+/* Interlaced streams (MBAFF) on the GPU too: off by default, they decode in software (the GPU path is bit-exact
+ * but slower than FFmpeg's software decoder there so far). Call before the decoder opens. */
+void x360hw_allow_interlaced(int on);
 /* Waits until the GPU has finished the queued pictures and drops stale CPU cache lines of frame f's planes (an
  * AV_PIX_FMT_X360 frame), so the CPU can read them. Drawing with the textures needs no wait. */
 void x360hw_wait(const struct AVFrame *f);
