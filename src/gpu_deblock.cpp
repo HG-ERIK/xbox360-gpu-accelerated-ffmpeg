@@ -20,6 +20,13 @@
 #include "shaders/dec_mc_luma4_f.h"
 #include "shaders/dec_mc_luma5_f.h"
 #include "shaders/dec_mc_chroma_f.h"
+#include "shaders/dec_mc_lumae0_f.h"
+#include "shaders/dec_mc_lumae1_f.h"
+#include "shaders/dec_mc_lumae2_f.h"
+#include "shaders/dec_mc_lumae3_f.h"
+#include "shaders/dec_mc_lumae4_f.h"
+#include "shaders/dec_mc_lumae5_f.h"
+#include "shaders/dec_mc_chromas_f.h"
 #include "shaders/dec_mcbi_luma0_f.h"
 #include "shaders/dec_mcbi_luma1_f.h"
 #include "shaders/dec_mcbi_luma2_f.h"
@@ -27,6 +34,13 @@
 #include "shaders/dec_mcbi_luma4_f.h"
 #include "shaders/dec_mcbi_luma5_f.h"
 #include "shaders/dec_mcbi_chroma_f.h"
+#include "shaders/dec_mcbi_lumae0_f.h"
+#include "shaders/dec_mcbi_lumae1_f.h"
+#include "shaders/dec_mcbi_lumae2_f.h"
+#include "shaders/dec_mcbi_lumae3_f.h"
+#include "shaders/dec_mcbi_lumae4_f.h"
+#include "shaders/dec_mcbi_lumae5_f.h"
+#include "shaders/dec_mcbi_chromas_f.h"
 #include "shaders/dec_i16_m0_f.h"
 #include "shaders/dec_i16_m1_f.h"
 #include "shaders/dec_i16_m2_f.h"
@@ -91,6 +105,13 @@
 #include "shaders/dec_mc_luma4.h"
 #include "shaders/dec_mc_luma5.h"
 #include "shaders/dec_mc_chroma.h"
+#include "shaders/dec_mc_lumae0.h"
+#include "shaders/dec_mc_lumae1.h"
+#include "shaders/dec_mc_lumae2.h"
+#include "shaders/dec_mc_lumae3.h"
+#include "shaders/dec_mc_lumae4.h"
+#include "shaders/dec_mc_lumae5.h"
+#include "shaders/dec_mc_chromas.h"
 #include "shaders/dec_mcbi_luma0.h"
 #include "shaders/dec_mcbi_luma1.h"
 #include "shaders/dec_mcbi_luma2.h"
@@ -98,6 +119,13 @@
 #include "shaders/dec_mcbi_luma4.h"
 #include "shaders/dec_mcbi_luma5.h"
 #include "shaders/dec_mcbi_chroma.h"
+#include "shaders/dec_mcbi_lumae0.h"
+#include "shaders/dec_mcbi_lumae1.h"
+#include "shaders/dec_mcbi_lumae2.h"
+#include "shaders/dec_mcbi_lumae3.h"
+#include "shaders/dec_mcbi_lumae4.h"
+#include "shaders/dec_mcbi_lumae5.h"
+#include "shaders/dec_mcbi_chromas.h"
 #include "shaders/dec_i16_m0.h"
 #include "shaders/dec_i16_m1.h"
 #include "shaders/dec_i16_m2.h"
@@ -199,14 +227,15 @@ bool g_gpuEdges;
 int g_mcl, g_mcc;                   /* job lists: luma 4x4 (16 bytes, by fraction class), chroma quadrants (32 bytes) */
 const int MAXSETS = 16;              /* output plane sets */
 const int MAXREF = 64;               /* MC reference slots: 0-31 frames; MBAFF field macroblocks 32 + 2 x frame + parity */
-const int K1 = MAXREF * 6;          /* MC job groups: reference slot * 6 + fraction class, per kind: */
+const int NK = 13;                  /* per reference slot: fraction class 0-5; sub-8x8 quadrants: 6 chroma, 7-12 luma */
+const int K1 = MAXREF * NK;         /* MC job groups: reference slot * NK + class, per kind: */
 const int MCK = 4 * K1 + 1;         /* list 0, list 1, bi first pass (list 0), bi second pass (list 1); [MCK - 1] */
 BYTE *g_refIdx, *g_refIdx1;         /* [macroblock][quadrant]: list 0 / 1 reference index (FFmpeg, CPU only) */
 short *g_mv1;                       /* [macroblock][16][2]: list 1 motion vectors (CPU only) */
 int g_bmask;                        /* 4 bytes per macroblock after the reference sets: B strengths (bmasks) */
 bool g_useMask;                     /* this picture's edges take the motion strengths from g_bmask */
 IDirect3DVertexDeclaration9 *g_biDecl;
-IDirect3DVertexShader9 *g_biVs[7], *g_biVsF[7];      /* F: the MBAFF variants (field macroblocks) */
+IDirect3DVertexShader9 *g_biVs[14], *g_biVsF[14];      /* F: the MBAFF variants (field macroblocks) */
 int g_mcCount[MCK], g_mcFirst[MCK];
 int g_refs;                         /* 4 bytes per macroblock after the records: each quadrant's reference set */
 const void *g_resMem;
@@ -214,7 +243,7 @@ bool g_full;                        /* parse-only FFmpeg: no copy in or out, the
 DWORD g_resBytes;
 IDirect3DVertexBuffer9 g_resVb;
 IDirect3DVertexDeclaration9 *g_mcDecl;
-IDirect3DVertexShader9 *g_mcVs[7], *g_mcVsF[7];
+IDirect3DVertexShader9 *g_mcVs[14], *g_mcVsF[14];  /* luma classes 0-5, chroma, sub-8x8 chroma, luma classes */
 /* Output plane sets (detile target, read by later pictures' MC and by the display). Parse-only mode: FFmpeg gives
  * each picture a set no reference uses (ff_h264_gpujob_cur_set); else three in turn, the previous one the reference.
  * g_last: the newest finished picture (shown), g_prev: the one before. */
@@ -697,8 +726,10 @@ int McClass(const short *mv)
     return !fx && !fy ? 0 : !fy ? 1 : !fx ? 2 : fx == 2 ? 3 : fy == 2 ? 4 : 5;
 }
 
-/* MC jobs from FFmpeg's records: one per 8x8 quadrant of an inter macroblock (one vector: no sub-8x8 partitions),
- * sorted by fraction class. Returns the job count; *bad counts quadrants with more than one vector. */
+/* MC jobs from FFmpeg's records: one per 8x8 quadrant of an inter macroblock with one vector, sorted by fraction
+ * class. A quadrant with sub-8x8 partitions: four jobs in a row for the chroma (group 6) and one per 4x4 block for
+ * the luma, by the block's class (groups 7-12); .w + 512 x block. Returns the luma items; *bad counts quadrants the
+ * GPU path cannot build. */
 int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad);
 
 /* Bi-prediction weights of plane p (0 luma, 1 Cb, 2 Cr) for the second pass, FFmpeg's biweight_h264_pixels:
@@ -733,7 +764,9 @@ int McJobs(int *bad)
 
 /* The jobs of macroblocks first .. first + n - 1, at job base of the list; cnt / fst: per class count and first
  * job (from base), [6] all. */
-int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
+/* McJobsRange for ranges whose quadrants all have one vector (the code before sub-8x8, kept for its speed);
+ * -1 at the first sub-8x8 quadrant. */
+static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
 {
     const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
     const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
@@ -764,16 +797,18 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
             const short *m1 = g_mv1 + (mb * 16 + b) * 2;
             if (u0) {
                 int v = *(const int *)rec[mb].mv[b];
-                nbad += *(const int *)rec[mb].mv[b + 1] != v || *(const int *)rec[mb].mv[b + 4] != v ||
-                        *(const int *)rec[mb].mv[b + 5] != v;
+                if (*(const int *)rec[mb].mv[b + 1] != v || *(const int *)rec[mb].mv[b + 4] != v ||
+                    *(const int *)rec[mb].mv[b + 5] != v)
+                    return -1;
             }
             if (u1) {
                 int v = *(const int *)m1;
-                nbad += *(const int *)(m1 + 2) != v || *(const int *)(m1 + 8) != v || *(const int *)(m1 + 10) != v;
+                if (*(const int *)(m1 + 2) != v || *(const int *)(m1 + 8) != v || *(const int *)(m1 + 10) != v)
+                    return -1;
             }
-            int k0 = u0 && u1 ? 2 * K1 + r0 * 6 + McClass(rec[mb].mv[b])
-                   : u0 ? r0 * 6 + McClass(rec[mb].mv[b]) : K1 + r1 * 6 + McClass(m1);
-            int k1 = u0 && u1 ? 3 * K1 + r1 * 6 + McClass(m1) : -1;
+            int k0 = u0 && u1 ? 2 * K1 + r0 * NK + McClass(rec[mb].mv[b])
+                   : u0 ? r0 * NK + McClass(rec[mb].mv[b]) : K1 + r1 * NK + McClass(m1);
+            int k1 = u0 && u1 ? 3 * K1 + r1 * NK + McClass(m1) : -1;
             key[mb * 8 + q * 2] = (short)k0;
             key[mb * 8 + q * 2 + 1] = (short)k1;
             cnt[k0]++;
@@ -791,8 +826,8 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
     }
     cnt[MCK - 1] = total;
     fst[MCK - 1] = 0;
-    short *L = (short *)(g_mem + g_mcl * 4) + base * 4;
-    short *BL = (short *)(g_mem + g_mcc * 4) + base * 16;
+    short *L = (short *)(g_mem + g_mcl * 4) + base * 32;
+    short *BL = (short *)(g_mem + g_mcc * 4) + base * 32;
     static int w[MCK];
     memcpy(w, fst, sizeof(int) * (MCK - 1));
     for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + n;
@@ -815,7 +850,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
             if (k1 < 0)
                 continue;
             const short *m1 = g_mv1 + (mb * 16 + b) * 2;
-            int r0 = (k0 - 2 * K1) / 6, r1 = (k1 - 3 * K1) / 6;
+            int r0 = (k0 - 2 * K1) / NK, r1 = (k1 - 3 * K1) / NK;
             short *jb = BL + 16 * w[k1]++;
             jb[0] = (short)((mx * 16 + (q & 1) * 8) * 4 + m1[0]);
             jb[1] = (short)((y0 + (q >> 1) * 8) * 4 + m1[1]);
@@ -831,6 +866,137 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
         FlushLines(BL, totalBi * 32);
     __sync();
     return total * 4;
+}
+
+int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
+{
+    const int one = McJobsOne(first, n, base, cnt, fst, bad);
+    if (one >= 0)
+        return one;
+    const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
+    const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
+    static short key[8160 * 8];
+    int nbad = 0;
+    memset(cnt, 0, MCK * sizeof(int));
+    const bool mbaff = ff_h264_gpujob_mbaff && g_field;
+    for (int mb = first; mb < first + n; mb++) {
+        if (!(mb & 1)) __dcbt(256, &rec[mb]);
+        if (rec[mb].intra)
+            continue;
+        const int fld = mbaff ? g_field[mb] : 0, par = (mb / g_mbw) & 1;
+        for (int q = 0; q < 4; q++) {
+            int b = (q >> 1) * 8 + (q & 1) * 2;
+            int r0 = tab ? g_refIdx[mb * 4 + q] : 0, r1 = tab ? g_refIdx1[mb * 4 + q] : 255;
+            bool u0 = r0 != 255, u1 = r1 != 255;
+            /* a field macroblock's index counts fields: frame index >> 1, the same parity first */
+            int f0 = fld && u0 ? r0 >> 1 : r0, f1 = fld && u1 ? r1 >> 1 : r1;
+            if ((u0 && (f0 >= 32 || tab && (tab->set[0][f0] < 0 || tab->set[0][f0] >= g_nsets))) ||
+                (u1 && (f1 >= 32 || tab->set[1][f1] < 0 || tab->set[1][f1] >= g_nsets)) || (!u0 && !u1)) {
+                nbad++;
+                u0 = true; u1 = false; r0 = f0 = 0;
+            }
+            if (fld) {                  /* slots: 32 + 2 x frame + the reference field's parity */
+                if (u0) r0 = 32 + 2 * f0 + ((r0 & 1) ^ par);
+                if (u1) r1 = 32 + 2 * f1 + ((r1 & 1) ^ par);
+            }
+            const short *m1 = g_mv1 + (mb * 16 + b) * 2;
+            bool sub = false;
+            if (u0) {
+                int v = *(const int *)rec[mb].mv[b];
+                sub = *(const int *)rec[mb].mv[b + 1] != v || *(const int *)rec[mb].mv[b + 4] != v ||
+                      *(const int *)rec[mb].mv[b + 5] != v;
+            }
+            if (u1) {
+                int v = *(const int *)m1;
+                sub |= *(const int *)(m1 + 2) != v || *(const int *)(m1 + 8) != v || *(const int *)(m1 + 10) != v;
+            }
+            int c0 = sub || !u0 ? 6 : McClass(rec[mb].mv[b]), c1 = sub || !u1 ? 6 : McClass(m1);  /* unused list: not read */
+            int k0 = u0 && u1 ? 2 * K1 + r0 * NK + c0 : u0 ? r0 * NK + c0 : K1 + r1 * NK + c1;
+            int k1 = u0 && u1 ? 3 * K1 + r1 * NK + c1 : -1;
+            key[mb * 8 + q * 2] = (short)k0;
+            key[mb * 8 + q * 2 + 1] = (short)k1;
+            if (!sub) {
+                cnt[k0]++;
+                if (k1 >= 0) cnt[k1]++;
+                continue;
+            }
+            const bool l1 = !u0;        /* the vectors of the first pass's list */
+            for (int sb = 0; sb < 4; sb++) {
+                const int bs = b + (sb & 1) + 4 * (sb >> 1);
+                cnt[k0 + 1 + McClass(l1 ? g_mv1 + (mb * 16 + bs) * 2 : rec[mb].mv[bs])]++;
+                if (k1 >= 0)
+                    cnt[k1 + 1 + McClass(g_mv1 + (mb * 16 + bs) * 2)]++;
+            }
+            cnt[k0] += 4;
+            if (k1 >= 0) cnt[k1] += 4;
+        }
+    }
+    int total = 0, totalBi = 0;
+    for (int k = 0; k < 3 * K1; k++) {
+        fst[k] = total;
+        total += cnt[k];
+    }
+    for (int k = 3 * K1; k < 4 * K1; k++) {
+        fst[k] = totalBi;
+        totalBi += cnt[k];
+    }
+    cnt[MCK - 1] = total;
+    fst[MCK - 1] = 0;
+    if (totalBi > 2 * n * 4) {          /* the second-pass list holds 2 jobs per quadrant */
+        *bad += 1;
+        memset(cnt, 0, MCK * sizeof(int));
+        return 0;
+    }
+    short *L = (short *)(g_mem + g_mcl * 4) + base * 32;        /* up to 8 jobs per quadrant */
+    short *BL = (short *)(g_mem + g_mcc * 4) + base * 32;
+    static int w[MCK];
+    memcpy(w, fst, sizeof(int) * (MCK - 1));
+    for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + n;
+         mb++, mx = mx + 1 == g_mbw ? (my++, 0) : mx + 1) {
+        const Rec *r = &rec[mb];
+        if (r->intra)
+            continue;
+        int c0 = r->coded[0], c1 = r->coded[1];
+        for (int q = 0; q < 4; q++) {
+            int b = (q >> 1) * 8 + (q & 1) * 2;
+            int k0 = key[mb * 8 + q * 2], k1 = key[mb * 8 + q * 2 + 1];
+            int flags = q + 4 * ((c0 >> (4 * q)) & 15) + 64 * ((c1 >> q) & 1) + 128 * ((c1 >> (4 + q)) & 1);
+            const bool l1 = k0 >= K1 && k0 < 2 * K1, sub = k0 % NK == 6;
+            const int fld = mbaff ? g_field[mb] : 0, y0 = fld ? (my >> 1) * 16 : my * 16;  /* field: field rows */
+            /* sub-8x8: each 4x4 block with its own vector, twice: the chroma group (in a row), the luma by class */
+            for (int sb = 0; sb < (sub ? 8 : 1); sb++) {
+                const int bs = b + (sb & 1) + 4 * ((sb >> 1) & 1), ox = (q & 1) * 8 + (sb & 1) * 4;
+                const int oy = (q >> 1) * 8 + ((sb >> 1) & 1) * 4, pos = sub ? 512 * (sb & 3) : 0;
+                const short *mv = l1 ? g_mv1 + (mb * 16 + bs) * 2 : r->mv[bs];
+                const int ka = sb < 4 ? k0 : k0 + 1 + McClass(mv);
+                short *j = L + 4 * w[ka]++;
+                j[0] = (short)((mx * 16 + ox) * 4 + mv[0]);
+                j[1] = (short)((y0 + oy) * 4 + mv[1]);
+                j[2] = (short)mb;
+                j[3] = (short)((k1 >= 0 ? q : flags) + 256 * fld + pos);  /* bi first pass: no residual */
+                if (k1 < 0)
+                    continue;
+                const short *m1 = g_mv1 + (mb * 16 + bs) * 2;
+                int r0 = (k0 - 2 * K1) / NK, r1 = (k1 - 3 * K1) / NK;
+                short *jb = BL + 16 * w[sb < 4 ? k1 : k1 + 1 + McClass(m1)]++;
+                jb[0] = (short)((mx * 16 + ox) * 4 + m1[0]);
+                jb[1] = (short)((y0 + oy) * 4 + m1[1]);
+                jb[2] = (short)mb;
+                jb[3] = (short)(flags + 256 * fld + pos);
+                for (int p = 0; p < 3; p++)
+                    BiWeights(tab, r0, r1, p, rec[mb].slice, fld ? my & 1 : -1, jb + 4 + 4 * p);
+            }
+        }
+    }
+    *bad += nbad;
+    FlushLines(L, total * 8);
+    if (totalBi)
+        FlushLines(BL, totalBi * 32);
+    __sync();
+    int items = 0;                      /* a sub-8x8 luma job is one 4x4 block */
+    for (int k = 0; k < 3 * K1; k++)
+        items += k % NK < 6 ? 4 * cnt[k] : k % NK > 6 ? cnt[k] : 0;
+    return items;
 }
 
 /* edges: the edge pass shares the export (it reads only the records and writes only the edge jobs). */
@@ -877,16 +1043,16 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
             d->SetStreamSource(2, &g_vb, 0, 4);
         }
         for (int ri = 0; ri < (tab ? MAXREF : 1); ri++) {
-            int k0 = g * K1 + ri * 6, jobs = 0;
+            int k0 = g * K1 + ri * NK, jobs = 0;
             for (int c = 0; c < 6; c++)
                 jobs += cnt[k0 + c];
-            if (!jobs)
+            if (!jobs && !cnt[k0 + 6])
                 continue;
             const int fr = ri < 32 ? ri : (ri - 32) >> 1;     /* frame index; a field slot: its frame's weights */
             const float fm = ri < 32 ? 0.0f : (float)(1 + (ri & 1));   /* 1 top field, 2 bottom field */
             int set = tab ? tab->set[list][fr] : (g_last < 0 ? g_cur : g_last);
             IDirect3DTexture9 *ref = g_setTex[set];
-            float first = g == 3 ? (float)(g_mcc / 8 + base) : (float)(g_mcl / 2 + base);
+            float first = g == 3 ? (float)(g_mcc / 8 + base * 2) : (float)(g_mcl / 2 + base * 8);
             float r[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)(g_w - 1), (float)(g_h - 1) };
             float dm[4] = { 1.0f / (float)g_w, 1.0f / (float)g_h, 0, fm };
             float wl[4] = { 1, 0, 1, 0 };
@@ -900,22 +1066,26 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
             d->SetVertexShaderConstantF(4, dm, 1);
             d->SetVertexShaderConstantF(5, wl, 1);
             d->SetTexture(s, &ref[0]);
-            for (int c = 0; c < 6; c++) {
-                if (!cnt[k0 + c])
+            for (int c = 0; c < NK; c++) {      /* 0-5 quadrants, 7-12 sub-8x8 4x4 blocks (shaders 8-13) */
+                if (c == 6 || !cnt[k0 + c])
                     continue;
                 float w[4] = { first + fst[k0 + c], 0, (float)g_lumaBase, 0 };
                 d->SetVertexShaderConstantF(1, w, 1);
-                d->SetVertexShader(g == 3 ? biv[c] : mcv[c]);
-                d->DrawPrimitive(D3DPT_POINTLIST, 0, cnt[k0 + c] * 4);
+                d->SetVertexShader(g == 3 ? biv[c < 6 ? c : c + 1] : mcv[c < 6 ? c : c + 1]);
+                d->DrawPrimitive(D3DPT_POINTLIST, 0, cnt[k0 + c] * (c < 6 ? 4 : 1));
             }
             float rc[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)(g_w / 2 - 1), (float)(g_h / 2 - 1) };
             d->SetVertexShaderConstantF(3, rc, 1);
-            d->SetVertexShader(g == 3 ? biv[6] : mcv[6]);
-            for (int p = 0; p < 2; p++) {
-                float w[4] = { first + fst[k0], 0, (float)(g_chromaBase + p * g_cplane), 0 };
+            for (int p = 0; p < 2; p++)
+            for (int sc = 0; sc < 2; sc++) {    /* the quadrants with one vector, then the sub-8x8 ones */
+                const int n = sc ? cnt[k0 + 6] / 4 : jobs;
+                if (!n)
+                    continue;
+                d->SetVertexShader(g == 3 ? biv[6 + sc] : mcv[6 + sc]);
+                float w[4] = { first + fst[k0 + 6 * sc], 0, (float)(g_chromaBase + p * g_cplane), 0 };
                 float dc[4] = { 2.0f / (float)g_w, 2.0f / (float)g_h, (float)p, fm };
                 float wc[4] = { 1, 0, 1, 0 };
-                if (tab && g < 2 && tab->wchroma == 1) {
+                if (tab && g < 2 && tab->weight == 1 && tab->wchroma == 1) {    /* FFmpeg keeps a stale wchroma */
                     int dn = tab->cdenom;
                     wc[0] = tab->cw[list][fr][p][0];
                     wc[1] = (float)((tab->cw[list][fr][p][1] << dn) + (dn ? 1 << (dn - 1) : 0));
@@ -925,7 +1095,7 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
                 d->SetVertexShaderConstantF(4, dc, 1);
                 d->SetVertexShaderConstantF(5, wc, 1);
                 d->SetTexture(s, &ref[1 + p]);
-                d->DrawPrimitive(D3DPT_POINTLIST, 0, jobs);
+                d->DrawPrimitive(D3DPT_POINTLIST, 0, n);
             }
         }
     }
@@ -1235,7 +1405,7 @@ void Release()
     if (g_mbJob) { XPhysicalFree(g_mbJob); g_mbJob = NULL; }
     free(g_mbFirst);
     g_mbFirst = NULL;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 14; i++) {
         if (g_mcVs[i]) { g_mcVs[i]->Release(); g_mcVs[i] = NULL; }
         if (g_mcVsF[i]) { g_mcVsF[i]->Release(); g_mcVsF[i] = NULL; }
         if (g_biVsF[i]) { g_biVsF[i]->Release(); g_biVsF[i] = NULL; }
@@ -1264,7 +1434,7 @@ void Release()
     g_refIdx = g_refIdx1 = NULL;
     g_mv1 = NULL;
     g_field = NULL;
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < 14; i++)
         if (g_biVs[i]) { g_biVs[i]->Release(); g_biVs[i] = NULL; }
     if (g_biDecl) { g_biDecl->Release(); g_biDecl = NULL; }
     if (g_ps) { g_ps->Release(); g_ps = NULL; }
@@ -1697,7 +1867,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_pitchY = ((g_w + 255) & ~255) / 4;      /* linear textures: rows on 256 bytes */
     g_pitchC = ((g_w / 2 + 255) & ~255) / 4;
     g_planeC = (g_pitchC * g_h / 2 + 1023) & ~1023;
-    g_inj = g_mcc + g_mbs * 4 * 8;
+    g_inj = g_mcc + g_mbs * 8 * 8;
     g_inEnd = (g_inj + g_mbs * 18 * 4 + 1023) & ~1023;
     g_plane = 0;
     g_planeU = g_plane + ((g_pitchY * g_h + 1023) & ~1023);
@@ -1792,10 +1962,11 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     const DWORD *mbvs[4] = { g_vs_db_mbaff_lv, g_vs_db_mbaff_cv, g_vs_db_mbaff_lh, g_vs_db_mbaff_ch };
     for (int i = 0; i < 4; i++)
         ok = SUCCEEDED(d->CreateVertexShader(mbvs[i], &g_mbVs[i])) && ok;
-    const DWORD *mvs[7] = { g_vs_dec_mc_luma0, g_vs_dec_mc_luma1, g_vs_dec_mc_luma2, g_vs_dec_mc_luma3, g_vs_dec_mc_luma4,
-                            g_vs_dec_mc_luma5, g_vs_dec_mc_chroma };
-    const DWORD *mvsF[7] = { g_vs_dec_mc_luma0_f, g_vs_dec_mc_luma1_f, g_vs_dec_mc_luma2_f, g_vs_dec_mc_luma3_f, g_vs_dec_mc_luma4_f, g_vs_dec_mc_luma5_f, g_vs_dec_mc_chroma_f };
-    for (int i = 0; i < 7; i++)
+    const DWORD *mvs[14] = { g_vs_dec_mc_luma0, g_vs_dec_mc_luma1, g_vs_dec_mc_luma2, g_vs_dec_mc_luma3, g_vs_dec_mc_luma4,
+                             g_vs_dec_mc_luma5, g_vs_dec_mc_chroma, g_vs_dec_mc_chromas, g_vs_dec_mc_lumae0,
+                             g_vs_dec_mc_lumae1, g_vs_dec_mc_lumae2, g_vs_dec_mc_lumae3, g_vs_dec_mc_lumae4, g_vs_dec_mc_lumae5 };
+    const DWORD *mvsF[14] = { g_vs_dec_mc_luma0_f, g_vs_dec_mc_luma1_f, g_vs_dec_mc_luma2_f, g_vs_dec_mc_luma3_f, g_vs_dec_mc_luma4_f, g_vs_dec_mc_luma5_f, g_vs_dec_mc_chroma_f, g_vs_dec_mc_chromas_f, g_vs_dec_mc_lumae0_f, g_vs_dec_mc_lumae1_f, g_vs_dec_mc_lumae2_f, g_vs_dec_mc_lumae3_f, g_vs_dec_mc_lumae4_f, g_vs_dec_mc_lumae5_f };
+    for (int i = 0; i < 14; i++)
         ok = SUCCEEDED(d->CreateVertexShader(mvs[i], &g_mcVs[i])) && SUCCEEDED(d->CreateVertexShader(mvsF[i], &g_mcVsF[i])) && ok;
     D3DVERTEXELEMENT9 mel[5] = {
         { 0, 0, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
@@ -1806,10 +1977,12 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     };
     d->CreateVertexDeclaration(mel, &g_mcDecl);
     ok = g_mcDecl && ok;
-    const DWORD *bvs[7] = { g_vs_dec_mcbi_luma0, g_vs_dec_mcbi_luma1, g_vs_dec_mcbi_luma2, g_vs_dec_mcbi_luma3,
-                            g_vs_dec_mcbi_luma4, g_vs_dec_mcbi_luma5, g_vs_dec_mcbi_chroma };
-    const DWORD *bvsF[7] = { g_vs_dec_mcbi_luma0_f, g_vs_dec_mcbi_luma1_f, g_vs_dec_mcbi_luma2_f, g_vs_dec_mcbi_luma3_f, g_vs_dec_mcbi_luma4_f, g_vs_dec_mcbi_luma5_f, g_vs_dec_mcbi_chroma_f };
-    for (int i = 0; i < 7; i++)
+    const DWORD *bvs[14] = { g_vs_dec_mcbi_luma0, g_vs_dec_mcbi_luma1, g_vs_dec_mcbi_luma2, g_vs_dec_mcbi_luma3,
+                             g_vs_dec_mcbi_luma4, g_vs_dec_mcbi_luma5, g_vs_dec_mcbi_chroma, g_vs_dec_mcbi_chromas,
+                             g_vs_dec_mcbi_lumae0, g_vs_dec_mcbi_lumae1, g_vs_dec_mcbi_lumae2, g_vs_dec_mcbi_lumae3,
+                             g_vs_dec_mcbi_lumae4, g_vs_dec_mcbi_lumae5 };
+    const DWORD *bvsF[14] = { g_vs_dec_mcbi_luma0_f, g_vs_dec_mcbi_luma1_f, g_vs_dec_mcbi_luma2_f, g_vs_dec_mcbi_luma3_f, g_vs_dec_mcbi_luma4_f, g_vs_dec_mcbi_luma5_f, g_vs_dec_mcbi_chroma_f, g_vs_dec_mcbi_chromas_f, g_vs_dec_mcbi_lumae0_f, g_vs_dec_mcbi_lumae1_f, g_vs_dec_mcbi_lumae2_f, g_vs_dec_mcbi_lumae3_f, g_vs_dec_mcbi_lumae4_f, g_vs_dec_mcbi_lumae5_f };
+    for (int i = 0; i < 14; i++)
         ok = SUCCEEDED(d->CreateVertexShader(bvs[i], &g_biVs[i])) && SUCCEEDED(d->CreateVertexShader(bvsF[i], &g_biVsF[i])) && ok;
     D3DVERTEXELEMENT9 bel[7] = {
         { 0, 0, D3DDECLTYPE_SHORT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
@@ -1915,6 +2088,7 @@ void gpu_deblock_masks(void)
 }
 
 int gpu_deblock_mc_bad;             /* diagnostics: the last picture's quadrants with more than one vector */
+const BYTE *gpu_deblock_dbg_rec;    /* diagnostics: the last picture's records (80 bytes per macroblock) */
 
 bool gpu_deblock_frame(struct gpu_deblock_times *t)
 {
@@ -1998,6 +2172,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
             t->in_bad += g_sliceBad;
         t->mcjobs_ms = Ms(j0, Now());
         gpu_deblock_mc_bad = sliced ? g_sliceMcBad : t->in_bad;
+        gpu_deblock_dbg_rec = g_mem + g_rec * 4;
         bool early = !(gpu_deblock_test & 3);   /* the GPU runs the MC while the CPU builds the intra jobs */
         if (early && !sliced) {
             Mc(d, edgesInMc);

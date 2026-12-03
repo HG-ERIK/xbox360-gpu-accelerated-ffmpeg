@@ -29,15 +29,25 @@ The max is always the first picture: the GPU decoder opens inside that call.
 
 ## Conformance (ITU-T H.264.1 bitstreams, AVCv1 and FRExt, 8-bit)
 
-167 streams through bench list mode (one FFmpeg reference run, one GPU check run each): 0 mismatches, 0 errors.
-27 decode fully on the GPU. The rest stop at the first picture the GPU path does not build: sub-8x8 motion
-partitions 88, field pictures (PAFF) 44, intra PCM or an unsupported intra case 6, monochrome 2. Those streams are
-tested only up to that picture. The streams are not in the repo.
+167 streams through bench list mode (one FFmpeg reference run, one GPU check run each), 0 errors.
+106 decode fully on the GPU and bit-exact. One mismatch: MR9_BT_B (MBAFF, one-slice I picture, deblocked edges in
+the last macroblock column; the count changes from run to run). The rest stop at the first picture the GPU path does
+not build: field pictures (PAFF) 41, intra PCM or other unsupported cases 12, other slice cases 6, monochrome 2.
+Those streams are tested only up to that picture. The streams are not in the repo.
+
+Sub-8x8 motion partitions (4x4, 4x8, 8x4, and direct with direct_8x8_inference off) are built on the GPU: a
+quadrant with more than one vector gets one luma job per 4x4 block, sorted by fraction class (per-class shaders;
+one shader that branches on the class gave wrong luma on Xenos), and four chroma jobs in a row. Slices without such
+quadrants use the job builder from before (McJobsOne): the combined builder made progressive clips about 1 ms per
+720p picture slower. Against ec638e5: g720 12.65 ms (was 12.45), hd30_15m 25.79 (was 25.67).
+
+Explicit weighted prediction: tested by the conformance streams (CVWP1/2/3/5). FFmpeg keeps use_weight_chroma from
+an earlier slice when a P slice has no weights; the GPU applies chroma weights only with use_weight 1, as FFmpeg's
+mc_part does.
 
 ## Not done
 
-- Long-term references and explicit weighted B: implemented, not tested (x264 cannot make such clips; needs the
-  conformance bitstreams).
+- Long-term references: implemented, tested only by the conformance streams that decode on the GPU.
 - Interlaced on the GPU: MBAFF is done (intra, field MC, B, deblocking), bit-exact on 1080i x264 clips (35% field
   macroblocks, made with tinterlace from a progressive clip): I, P, B without deblocking (one slice) and two clips
   with deblocking (5 slices). Field pictures (PAFF) and MBAFF slices that do not start a macroblock pair row are
@@ -68,12 +78,11 @@ tested only up to that picture. The streams are not in the repo.
   branchless and keeps its state in registers; its cost is the chain of dependent table loads per bin. Tried, no
   gain: cntlzw for the renormalisation (slower), 5 slice threads (slower), the greater-than-1 loop's context in
   a register (same). Bitstream prefetch: the stream is a few hundred cache lines per picture, too few to matter.
-- Sub-8x8 motion partitions (4x4, 4x8, 8x4): the GPU path reports them as unsupported.
 
 ## Next steps
 
 1. Software fallback inside FFmpeg (today the app reopens a plain decoder on AVERROR_PATCHWELCOME): on an
    unsupported slice header, copy the reference pictures from the GPU planes into FFmpeg's buffers and continue
    in software.
-2. Sub-8x8 partitions on the GPU (common in other encoders' streams).
-3. Conformance bitstreams (needs the owner's OK to download).
+2. The MR9_BT_B mismatch (MBAFF deblocking).
+3. Field pictures (PAFF) on the GPU.

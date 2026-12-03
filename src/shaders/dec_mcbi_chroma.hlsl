@@ -43,7 +43,12 @@ void main( int index : INDEX )
 #else
   float fld = 0, rs = 1, cy = jc.y;
 #endif
+#if SUB
+  float cd = cy - jc.y;
+  float4 b0 = C2x2( jc.x, cy ), b1 = C2x2( j1.x, j1.y + cd ), b2 = C2x2( j2.x, j2.y + cd ), b3 = C2x2( j3.x, j3.y + cd );
+#else
   float4 b0 = C2x2( jc.x, cy ), b1 = C2x2( jc.x + 16, cy ), b2 = C2x2( jc.x, cy + 16 ), b3 = C2x2( jc.x + 16, cy + 16 );
+#endif
   float4 px0 = float4( b0.x, b0.y, b1.x, b1.y ), px1 = float4( b0.z, b0.w, b1.z, b1.w );
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
 #if MBAFF

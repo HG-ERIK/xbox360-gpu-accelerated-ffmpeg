@@ -12,13 +12,19 @@
 
 #define RUNS 3
 extern "C" volatile long ff_h264_gpujob_bad;   /* why the last picture was not built (0: the GPU job builder) */
+extern const BYTE *gpu_deblock_dbg_rec;
+extern "C" uint8_t *ff_h264_gpujob_refidx;
 extern int gpu_deblock_mc_bad;                 /* of these: sub-8x8 motion (else intra) */
 static int runs = RUNS;
 #define DRAIN 20                /* empty packets after the clip: the pictures still held for display order */
 
 static uint32_t *ref_hash;
 static int ref_count;
+static uint32_t *yuv_hash;      /* list mode: the conformance reference YUV (game:\<clip>.yuv) per picture; assumes
+                                   FFmpeg outputs all of them, in order */
+static int yuv_count;
 #define KEEP 16                 /* FFmpeg's first pictures kept for diff_detail */
+static int16_t *ref_mv[KEEP];   /* FFmpeg's motion vectors of the kept pictures (list 0, 4x4 blocks) */
 static uint8_t *ref_pic[KEEP];
 static char ref_type[KEEP];
 
@@ -47,7 +53,7 @@ struct stats {
 static void row_software(const app_clip *clip, bool fast, bool reference)
 {
     stats dec = { 0 };
-    int bad = 0, errors = 0;
+    int bad = 0, errors = 0, yuv_bad = 0, yuv_first = -1;
     AVFrame *f = avcodec_alloc_frame();
     for (int run = 0; run < runs; run++) {
         AVCodecContext *c = app_open_software(fast);
@@ -63,6 +69,8 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
             if (!got) continue;
             if (reference && run == 0) {
                 ref_hash[out] = hash_planes(f->data, f->linesize, clip->width, clip->height);
+                if (out < yuv_count && ref_hash[out] != yuv_hash[out] && yuv_bad++ == 0)
+                    yuv_first = out;
                 ref_count = out + 1;
                 if (out < KEEP && (ref_pic[out] = (uint8_t *)malloc(clip->width * clip->height * 3 / 2)) != NULL) {
                     uint8_t *d = ref_pic[out];
@@ -72,6 +80,9 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
                             memcpy(d, f->data[p] + y * f->linesize[p], pw);
                     }
                     ref_type[out] = av_get_picture_type_char(f->pict_type);
+                    int n = (clip->width / 4 + 1) * (clip->height / 4);
+                    if (f->motion_val[0] && (ref_mv[out] = (int16_t *)malloc(n * 4)) != NULL)
+                        memcpy(ref_mv[out], f->motion_val[0], n * 4);
                 }
             } else if (reference && ref_hash[out] != hash_planes(f->data, f->linesize, clip->width, clip->height))
                 bad++;                          /* FFmpeg not repeatable: the reference is not usable */
@@ -82,6 +93,8 @@ static void row_software(const app_clip *clip, bool fast, bool reference)
     avcodec_free_frame(&f);
     app_log("%-16s decode %6.2f ms avg, %6.2f max | access units %d, errors %d%s\n", fast ? "FFmpeg fast" : "FFmpeg",
             dec.avg(), dec.max, clip->count, errors, reference && bad ? ", REFERENCE NOT REPEATABLE" : "");
+    if (reference && yuv_count)
+        app_log("FFmpeg vs YUV    %d of %d pictures differ (first %d)\n", yuv_bad, yuv_count, yuv_first);
 }
 
 /* The first GPU picture that differs (one of the first KEEP): the macroblocks that differ and the first differing
@@ -108,6 +121,39 @@ static void diff_detail(const app_clip *clip, int index, const X360HwPicture *pi
     }
     app_log("first mismatch: picture %d type %c, macroblocks differing Y %d U %d V %d, first pixel Y (%d,%d) "
             "U (%d,%d) V (%d,%d)\n", index, ref_type[index], bad[0], bad[1], bad[2], fx[0], fy[0], fx[1], fy[1], fx[2], fy[2]);
+    if (fx[0] >= 0)                               /* the first differing luma macroblock: GPU - FFmpeg per pixel */
+        for (int y = fy[0] & ~15; y < (fy[0] & ~15) + 16; y++) {
+            char line[16 * 4 + 1];
+            for (int x = 0; x < 16; x++) {
+                int X = (fx[0] & ~15) + x;
+                sprintf(line + 4 * x, "%4d", pic->data[0][y * pic->pitch[0] + X] - ref_pic[index][y * w + X]);
+            }
+            app_log("  %s\n", line);
+        }
+    if (fx[0] < 0 && fx[1] >= 0)                  /* chroma only: Cb GPU - FFmpeg, 16x16 from the first block */
+        for (int y = fy[1] & ~7; y < (fy[1] & ~7) + 16 && y < h / 2; y++) {
+            char line[16 * 4 + 1] = "";
+            const uint8_t *r = ref_pic[index] + w * h;
+            for (int x = 0; x < 16 && (fx[1] & ~7) + x < w / 2; x++) {
+                int X = (fx[1] & ~7) + x;
+                sprintf(line + 4 * x, "%4d", pic->data[1][y * pic->pitch[1] + X] - r[y * (w / 2) + X]);
+            }
+            app_log("  %s\n", line);
+        }
+    if (fx[0] >= 0 && ref_mv[index] && gpu_deblock_dbg_rec) {   /* that macroblock's list 0 vectors: FFmpeg | record */
+        int mx = fx[0] / 16, my = fy[0] / 16, st = w / 4;
+        const int16_t *rm = (const int16_t *)(gpu_deblock_dbg_rec + 80 * (my * (w / 16) + mx) + 16);
+        for (int y = 0; y < 4; y++) {
+            const int16_t *fm = ref_mv[index] + 2 * ((my * 4 + y) * st + mx * 4);
+            app_log("  mv %d,%d %d,%d %d,%d %d,%d | %d,%d %d,%d %d,%d %d,%d\n", fm[0], fm[1], fm[2], fm[3], fm[4], fm[5],
+                    fm[6], fm[7], rm[8 * y], rm[8 * y + 1], rm[8 * y + 2], rm[8 * y + 3], rm[8 * y + 4], rm[8 * y + 5],
+                    rm[8 * y + 6], rm[8 * y + 7]);
+        }
+        const uint8_t *ri = ff_h264_gpujob_refidx + 4 * (my * (w / 16) + mx);
+        const BYTE *rc = gpu_deblock_dbg_rec + 80 * (my * (w / 16) + mx);
+        app_log("  ref %d %d %d %d, intra %d t8 %d qp %d nnz %04x coded %04x %04x\n", ri[0], ri[1], ri[2], ri[3], rc[0], rc[1],
+                rc[2], *(const WORD *)(rc + 8), *(const WORD *)(rc + 12), *(const WORD *)(rc + 14));
+    }
     for (int my = 0; my < h / 16; my++) {        /* map: luma macroblocks that differ (max difference 1-9, + more) */
         char row[256];
         int n = 0;
@@ -165,6 +211,7 @@ static void row_gpu(const app_clip *clip, bool check)
 {
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
     int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0, per = clip->count + DRAIN, n = 0;
+    int gyuv_bad = 0, gyuv_first = -1;
     float *ms = (float *)calloc(runs * per, sizeof(float));    /* parse time of every access unit, every run */
     AVFrame *f = avcodec_alloc_frame();
     for (int run = 0; run < runs && unsupported < 0; run++) {
@@ -192,7 +239,10 @@ static void row_gpu(const app_clip *clip, bool check)
                 const X360HwPicture *pic = (const X360HwPicture *)f->data[3];
                 x360hw_wait(f);
                 wait.add(app_ms(t1, app_now()));
-                if (out >= ref_count || ref_hash[out] != hash_planes(pic->data, pic->pitch, clip->width, clip->height)) {
+                uint32_t hg = hash_planes(pic->data, pic->pitch, clip->width, clip->height);
+                if (out < yuv_count && hg != yuv_hash[out] && gyuv_bad++ == 0)
+                    gyuv_first = out;
+                if (out >= ref_count || ref_hash[out] != hg) {
                     bad++;
                     if (first_bad < 0) {
                         first_bad = out;
@@ -218,6 +268,8 @@ static void row_gpu(const app_clip *clip, bool check)
         app_log("GPU check        parse %6.2f ms avg, %6.2f max | GPU wait after parse %6.2f avg, %6.2f max | "
                 "pictures %d, errors %d, MISMATCHES %d (first %d)\n",
                 parse.avg(), parse.max, wait.avg(), wait.max, out, errors, bad, first_bad);
+    if (check && yuv_count)
+        app_log("GPU vs YUV       %d of %d pictures differ (first %d)\n", gyuv_bad, yuv_count, gyuv_first);
     else
         app_log("GPU overlapped   parse %6.2f ms avg, %6.2f max | wall time per picture %6.2f ms\n",
                 parse.avg(), parse.max, total.avg());
@@ -242,10 +294,27 @@ void __cdecl main()
             }
             app_log("clip: %d access units, %dx%d\n", clip.count, clip.width, clip.height);
             ref_hash = (uint32_t *)malloc(clip.count * sizeof(uint32_t));
+            yuv_count = 0;
+            strcpy(strrchr(path, '.'), ".yuv");
+            if (FILE *y = fopen(path, "rb")) {          /* the conformance reference pictures, hashed */
+                int w = clip.width, h = clip.height, fs = w * h * 3 / 2;
+                uint8_t *buf = (uint8_t *)malloc(fs);
+                yuv_hash = (uint32_t *)malloc(clip.count * sizeof(uint32_t));
+                while (buf && yuv_hash && yuv_count < clip.count && fread(buf, 1, fs, y) == (size_t)fs) {
+                    uint8_t *pl[3] = { buf, buf + w * h, buf + w * h + w * h / 4 };
+                    int pitch[3] = { w, w / 2, w / 2 };
+                    yuv_hash[yuv_count++] = hash_planes(pl, pitch, w, h);
+                }
+                free(buf);
+                fclose(y);
+            }
             row_software(&clip, false, true);
             row_gpu(&clip, true);
             free(ref_hash);
-            for (int i = 0; i < KEEP; i++) { free(ref_pic[i]); ref_pic[i] = NULL; }
+            free(yuv_hash);
+            yuv_hash = NULL;
+            yuv_count = 0;
+            for (int i = 0; i < KEEP; i++) { free(ref_pic[i]); ref_pic[i] = NULL; free(ref_mv[i]); ref_mv[i] = NULL; }
             free(clip.data); free(clip.offset); free(clip.size);
             if (app_log_file) fflush(app_log_file);
         }
