@@ -177,6 +177,7 @@ extern BOOL D3D__NoExtraVerticesInEndExport;
 extern void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
 extern int ff_h264_gpujob_sets;
 extern unsigned ff_h264_gpujob_keep;
+extern int ff_h264_gpujob_deblock;
 extern int ff_h264_gpujob_cur_set;
 extern uint8_t *ff_h264_gpujob_refs;
 extern uint8_t *ff_h264_gpujob_refidx;
@@ -225,7 +226,10 @@ bool g_gpuEdges;
 /* GPU motion compensation (gpu_deblock_set_residual): P blocks are predicted from the out planes of the previous
  * picture (L8 textures), the residual of the GPU IDCT added, and written into the tiles over the copied-in pixels. */
 int g_mcl, g_mcc;                   /* job lists: luma 4x4 (16 bytes, by fraction class), chroma quadrants (32 bytes) */
-const int MAXSETS = 16;              /* output plane sets */
+const int MAXSETS = 20;              /* output plane sets: 16 for the decoder, 4 the app may hold */
+const int MAXHELD = 4;
+int g_held[MAXSETS];                /* the app's holds per set (gpu_deblock_hold) */
+unsigned g_heldMask;
 const int MAXREF = 64;               /* MC reference slots: 0-31 frames; MBAFF field macroblocks 32 + 2 x frame + parity */
 const int NK = 13;                  /* per reference slot: fraction class 0-5; sub-8x8 quadrants: 6 chroma, 7-12 luma */
 const int K1 = MAXREF * NK;         /* MC job groups: reference slot * NK + class, per kind: */
@@ -1822,7 +1826,7 @@ void gpu_deblock_begin_picture(void)
         ff_h264_gpujob_refidx1 = g_refIdx1;
         ff_h264_gpujob_mv1 = g_mv1;
         ff_h264_gpujob_field = g_field;
-        ff_h264_gpujob_keep = (g_last >= 0 ? 1u << g_last : 0) | (g_prev >= 0 ? 1u << g_prev : 0);
+        ff_h264_gpujob_keep = (g_last >= 0 ? 1u << g_last : 0) | (g_prev >= 0 ? 1u << g_prev : 0) | g_heldMask;
     }
 }
 
@@ -1882,6 +1886,8 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
         g_set[k] = g_plane + k * g_setSize;
     g_cur = 0;
     g_last = g_prev = -1;
+    memset(g_held, 0, sizeof(g_held));
+    g_heldMask = 0;
     g_planeIn = g_inEnd;                    /* deblocking only (not parse-only): the decoded picture's copy */
     g_planeInU = g_planeIn + (g_planeU - g_plane);
     g_planeInV = g_planeInU + g_planeC;
@@ -2055,6 +2061,22 @@ void gpu_deblock_close(void)
     Release();
 }
 
+int gpu_deblock_hold(int set, int delta)
+{
+    if (!g_mem || set < 0 || set >= g_nsets || (delta < 0 && !g_held[set]))
+        return -1;
+    if (delta > 0 && !g_held[set]) {
+        int n = 0;
+        for (unsigned m = g_heldMask; m; m &= m - 1)
+            n++;
+        if (n >= MAXHELD)
+            return -1;
+    }
+    g_held[set] += delta;
+    g_heldMask = g_held[set] ? g_heldMask | 1u << set : g_heldMask & ~(1u << set);
+    return 0;
+}
+
 void gpu_deblock_show(int set)
 {
     if (set < 0 || set >= g_nsets || set == g_last)
@@ -2113,6 +2135,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
         return true;
     bool full = g_full && g_resMem && g_gpuEdges;
     bool mbDb = false;
+    const bool noDb = g_full && g_gpuEdges && g_resMem && !ff_h264_gpujob_deblock;  /* no slice filters */
     if (g_mbaffDb) {                        /* MBAFF: the recorded edges -> job lists, the tables cleared */
         const int waves = g_mbw + g_mbh / 2 - 1, max = 56 * g_mbs;
         if (!g_mbJob) {
@@ -2190,7 +2213,8 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
         if (!early && !sliced)
             Mc(d, edgesInMc);
         if (!test) t->mc_ms = Stage(d, &ts);
-        if (gpu_deblock_test & 3)              /* own passes for the tests and the stage profile (else in StepsFixed) */
+        if ((gpu_deblock_test & 3) || noDb)   /* own passes for the tests, the stage profile, no deblocking (else in
+                                                  StepsFixed) */
             Intra(d);
         if (!test) t->in_ms = Stage(d, &ts);
         if (test) {
@@ -2211,12 +2235,12 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
         }
         ts = Now();
     }
-    t->steps = g_gpuEdges ? StepsFixed(d, g_resMem && !(gpu_deblock_test & 3)) : Steps(d);
+    t->steps = noDb ? 0 : g_gpuEdges ? StepsFixed(d, g_resMem && !(gpu_deblock_test & 3)) : Steps(d);
     t->stage_ms[2] = Stage(d, &ts);
     D3D__NoExtraVerticesInEndExport = FALSE;      /* the CPU reads the planes: the export must be complete at the fence */
     if (mbDb)
         MbaffSteps(d);
-    Copy(d, false, mbDb ? 0 : g_gpuEdges ? g_mbh - 2 : 0);  /* StepsFixed copied the rows above */
+    Copy(d, false, mbDb || noDb ? 0 : g_gpuEdges ? g_mbh - 2 : 0);  /* StepsFixed copied the rows above */
     t->stage_ms[3] = Stage(d, &ts);
     EndPasses(d, colorWrite);
     DWORD fence = d->InsertFence();

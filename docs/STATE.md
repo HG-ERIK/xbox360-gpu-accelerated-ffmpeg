@@ -27,6 +27,27 @@ Decode call time per access unit and wall time per picture, ms (bench, 300 pictu
 
 The max is always the first picture: the GPU decoder opens inside that call.
 
+## Modes (standard FFmpeg options)
+
+- Default: FFmpeg's reordering, every picture deblocked. `x360hw_frame_hold` keeps up to 4 output pictures
+  (their planes are not reused) until `x360hw_frame_release`, so a player can decode ahead.
+- `CODEC_FLAG_LOW_DELAY` (`-flags low_delay`): FFmpeg's own handling, no extra queue.
+- `skip_loop_filter` (all, nonkey, bidir, nonref): the GPU skips deblocking on the same pictures FFmpeg would.
+  Not bit-exact with the default output, but bit-exact with FFmpeg software using the same option.
+- `CODEC_FLAG2_FAST` changes nothing on the GPU path.
+
+GPU wait after parse / wall time per picture (ms), overlapped, all bit-exact against FFmpeg with the same
+options:
+
+| Clip | default | skip=nonref | skip=bidir | skip=all | low_delay | hold=4 |
+|---|---|---|---|---|---|---|
+| 720p B (b_spatial) | 5.37 / 12.44 | 4.29 / 12.25 | 3.85 / 12.19 | | 5.38 / 12.38 | |
+| 720p P game clip | 5.42 / 12.67 | 5.43 / 12.80 | | 3.06 / 12.14 | 5.42 / 12.62 | 5.39 / 12.81 |
+
+The wall time is bound by the CPU parse (about 12 ms at 720p), so skipping the filter mostly frees GPU time.
+skip=nonref, bidir and nonkey are also bit-exact on 15 conformance streams (B pictures, MBAFF, weighted
+prediction).
+
 ## Conformance (ITU-T H.264.1 bitstreams, AVCv1 and FRExt, 8-bit)
 
 167 streams through bench list mode (one FFmpeg reference run, one GPU check run each): 0 mismatches, 0 errors.

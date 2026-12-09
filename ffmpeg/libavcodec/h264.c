@@ -1822,6 +1822,7 @@ int ff_h264_frame_start(H264Context *h)
         if (h->next_output_pic && h->next_output_pic->gpu_set >= 0)
             used |= 1u << h->next_output_pic->gpu_set;
         ff_h264_gpujob_has_b = 0;
+        ff_h264_gpujob_deblock = 0;
         gj_h = h;
         for (k = 0; k < ff_h264_gpujob_sets && (used >> k & 1); k++)
             ;
@@ -3854,6 +3855,13 @@ static int decode_slice_header(H264Context *h, H264Context *h0)
     }
 
     h->gpujob_filter = h->deblocking_filter;
+    if (ff_h264_gpujob_skip_loop_filter >= AVDISCARD_ALL ||    /* the app's skip_loop_filter for the GPU edges */
+        (ff_h264_gpujob_skip_loop_filter >= AVDISCARD_NONKEY && h->slice_type_nos != AV_PICTURE_TYPE_I) ||
+        (ff_h264_gpujob_skip_loop_filter >= AVDISCARD_BIDIR && h->slice_type_nos == AV_PICTURE_TYPE_B) ||
+        (ff_h264_gpujob_skip_loop_filter >= AVDISCARD_NONREF && h->nal_ref_idc == 0))
+        h->gpujob_filter = 0;
+    if (h->gpujob_filter)
+        ff_h264_gpujob_deblock = 1;
     if (h->avctx->skip_loop_filter >= AVDISCARD_ALL ||
         (h->avctx->skip_loop_filter >= AVDISCARD_NONKEY &&
          h->slice_type_nos != AV_PICTURE_TYPE_I) ||
@@ -4421,6 +4429,8 @@ static int gj_mbw, gj_mbh, gj_type;
 GpuCoefLists *ff_h264_gpujob_coefs;
 int ff_h264_gpujob_sets;
 unsigned ff_h264_gpujob_keep;
+enum AVDiscard ff_h264_gpujob_skip_loop_filter;
+int ff_h264_gpujob_deblock;
 int ff_h264_gpujob_cur_set;
 uint8_t *ff_h264_gpujob_refs;
 uint8_t *ff_h264_gpujob_refidx;
@@ -5841,7 +5851,7 @@ not_extra:
 /* AV_PIX_FMT_X360 (set by its get_format): the GPU passes before and after each access unit's parse. */
 void (*ff_h264_gpujob_begin)(void);
 int (*ff_h264_gpujob_end)(int ret, int *got_frame);
-void *ff_h264_gpujob_frames[16];
+void *ff_h264_gpujob_frames[20];
 
 static int decode_frame(AVCodecContext *avctx, void *data,
                         int *got_frame, AVPacket *avpkt)

@@ -7,11 +7,16 @@
  *   GPU check         x360hw: parse time, then the wait until the GPU has finished the picture; compared
  *   GPU overlapped    x360hw without waiting: the CPU parses the next picture while the GPU builds this one
  * With game:\list.txt (one file name in game:\ per line) it checks each listed clip instead: one FFmpeg run as the
- * reference, one GPU check run. */
+ * reference, one GPU check run. game:\opts.txt (optional) sets the options of every decoder: low_delay,
+ * skip=all|nonkey|bidir|nonref (skip_loop_filter), hold=1..4 (the check run holds that many pictures and checks
+ * each again when it releases it). */
 #include "../examples/common/app.h"
 
 #define RUNS 3
 extern "C" volatile long ff_h264_gpujob_bad;   /* why the last picture was not built (0: the GPU job builder) */
+extern "C" void *ff_h264_gpujob_frames[20];
+void gpu_deblock_invalidate_planes(int set);
+static int hold_n;
 extern const BYTE *gpu_deblock_dbg_rec;
 extern "C" uint8_t *ff_h264_gpujob_refidx;
 extern int gpu_deblock_mc_bad;                 /* of these: sub-8x8 motion (else intra) */
@@ -211,7 +216,8 @@ static void row_gpu(const app_clip *clip, bool check)
 {
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
     int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0, per = clip->count + DRAIN, n = 0;
-    int gyuv_bad = 0, gyuv_first = -1;
+    int gyuv_bad = 0, gyuv_first = -1, nheld = 0, held_out[4], held_bad = 0;
+    X360HwPicture *held[4];
     float *ms = (float *)calloc(runs * per, sizeof(float));    /* parse time of every access unit, every run */
     AVFrame *f = avcodec_alloc_frame();
     for (int run = 0; run < runs && unsupported < 0; run++) {
@@ -249,10 +255,29 @@ static void row_gpu(const app_clip *clip, bool check)
                         diff_detail(clip, out, pic);
                     }
                 }
+                if (hold_n && nheld == hold_n) {        /* the oldest held picture: unchanged? then release it */
+                    X360HwPicture *p = held[0];
+                    for (int k = 0; k < 20; k++)
+                        if (ff_h264_gpujob_frames[k] == p)
+                            gpu_deblock_invalidate_planes(k);
+                    held_bad += ref_hash[held_out[0]] != hash_planes(p->data, p->pitch, clip->width, clip->height);
+                    x360hw_frame_release(p);
+                    memmove(held, held + 1, --nheld * sizeof(held[0]));
+                    memmove(held_out, held_out + 1, nheld * sizeof(held_out[0]));
+                }
+                if (hold_n && out < ref_count) {
+                    held[nheld] = x360hw_frame_hold(f);
+                    if (!held[nheld])
+                        held_bad++;
+                    else
+                        held_out[nheld++] = out;
+                }
             }
             out++;
         }
         x360hw_wait(NULL);
+        while (nheld)
+            x360hw_frame_release(held[--nheld]);
         if (out) total.add(app_ms(start, app_now()) / out);
         x360hw_close(&c);
     }
@@ -268,6 +293,8 @@ static void row_gpu(const app_clip *clip, bool check)
         app_log("GPU check        parse %6.2f ms avg, %6.2f max | GPU wait after parse %6.2f avg, %6.2f max | "
                 "pictures %d, errors %d, MISMATCHES %d (first %d)\n",
                 parse.avg(), parse.max, wait.avg(), wait.max, out, errors, bad, first_bad);
+    if (check && hold_n)
+        app_log("GPU check        held %d pictures at a time: %d changed or not held\n", hold_n, held_bad);
     if (check && yuv_count)
         app_log("GPU vs YUV       %d of %d pictures differ (first %d)\n", gyuv_bad, yuv_count, gyuv_first);
     else
@@ -282,6 +309,19 @@ void __cdecl main()
     if (!app_init_display()) { app_log("no display\n"); return; }
     x360hw_allow_interlaced(1);             /* the bench tests the GPU path on interlaced clips too */
     app_cpu_dsp();
+    if (FILE *o = fopen("game:\\opts.txt", "r")) {
+        char w[32];
+        while (fscanf(o, "%31s", w) == 1) {
+            if (!strcmp(w, "low_delay")) app_flags |= CODEC_FLAG_LOW_DELAY;
+            else if (!strcmp(w, "skip=all")) app_skip_lf = AVDISCARD_ALL;
+            else if (!strcmp(w, "skip=nonkey")) app_skip_lf = AVDISCARD_NONKEY;
+            else if (!strcmp(w, "skip=bidir")) app_skip_lf = AVDISCARD_BIDIR;
+            else if (!strcmp(w, "skip=nonref")) app_skip_lf = AVDISCARD_NONREF;
+            else if (!strncmp(w, "hold=", 5)) hold_n = atoi(w + 5) < 1 ? 0 : atoi(w + 5) > 4 ? 4 : atoi(w + 5);
+            app_log("option %s\n", w);
+        }
+        fclose(o);
+    }
     if (FILE *list = fopen("game:\\list.txt", "r")) {
         char name[128], path[160];
         runs = 1;

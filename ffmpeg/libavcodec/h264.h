@@ -1042,6 +1042,10 @@ extern GpuCoefLists *ff_h264_gpujob_coefs;
  * set no reference picture and no set in ff_h264_gpujob_keep uses, and writes it to ff_h264_gpujob_cur_set. */
 extern int ff_h264_gpujob_sets;
 extern unsigned ff_h264_gpujob_keep;
+/* The app's skip_loop_filter (the GPU decoder sets AVCodecContext.skip_loop_filter to AVDISCARD_ALL for the parse);
+ * ff_h264_gpujob_deblock: a slice of the picture being parsed has GPU edges. */
+extern enum AVDiscard ff_h264_gpujob_skip_loop_filter;
+extern int ff_h264_gpujob_deblock;
 extern int ff_h264_gpujob_cur_set;
 /* 4 bytes per macroblock: the plane set of each 8x8 quadrant's reference (raster order); 255 intra. */
 extern uint8_t *ff_h264_gpujob_refs;
@@ -1066,7 +1070,7 @@ extern int ff_h264_gpujob_has_b;
 extern uint8_t *ff_h264_gpujob_field;
 extern int ff_h264_gpujob_mbaff;
 extern int ff_h264_gpujob_out_set;
-extern void *ff_h264_gpujob_frames[16];
+extern void *ff_h264_gpujob_frames[20];
 /* After the parse of a picture with B slices: the motion part of every deblocking strength (FFmpeg's check_mv),
  * 4 bytes per macroblock: byte dir * 2 + pair, bit row_or_column_in_pair * 4 + edge. */
 void ff_h264_gpujob_bmasks(uint8_t *out);

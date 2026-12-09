@@ -60,6 +60,9 @@ void gpu_deblock_invalidate_planes(int set);
 void gpu_deblock_begin_picture(void);
 /* Parse-only mode: the plane set of the picture to show (FFmpeg's output order, ff_h264_gpujob_out_set). */
 void gpu_deblock_show(int set);
+/* The app holds (delta 1) or releases (-1) plane set `set`: a held set is not reused. -1 when 4 sets are already
+ * held or the set is not held. */
+int gpu_deblock_hold(int set, int delta);
 /* Takes back the last picture (bad: not shown, not a reference); the one before is shown again. */
 void gpu_deblock_drop_last(void);
 void gpu_deblock_wait(void);
