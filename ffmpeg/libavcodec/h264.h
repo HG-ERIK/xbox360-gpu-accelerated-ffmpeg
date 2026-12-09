@@ -1057,6 +1057,7 @@ typedef struct GpuSliceRefs {
     int16_t lw[2][32][2];               /* luma weight, offset */
     int16_t cw[2][32][2][2];            /* chroma [plane] weight, offset */
     uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
+    uint8_t paff, fpar[2][32];          /* a field picture: the parity of each reference field (1 bottom) */
 } GpuSliceRefs;
 extern GpuSliceRefs ff_h264_gpujob_slices[256];
 /* B pictures: list 1 reference index per quadrant (4 bytes per macroblock), list 1 motion vectors (16 x 2 int16 per

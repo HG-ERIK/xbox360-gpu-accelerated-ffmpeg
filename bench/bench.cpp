@@ -135,6 +135,16 @@ static void diff_detail(const app_clip *clip, int index, const X360HwPicture *pi
             }
             app_log("  %s\n", line);
         }
+    if (fx[0] >= 0)                               /* that row, GPU and FFmpeg values, and FFmpeg's row above */
+        for (int k = 0; k < 3; k++) {
+            int y = fy[0] - (k == 2 && fy[0] > 0);
+            char line[16 * 4 + 1];
+            for (int x = 0; x < 16; x++) {
+                int X = (fx[0] & ~15) + x;
+                sprintf(line + 4 * x, "%4d", k ? ref_pic[index][y * w + X] : pic->data[0][y * pic->pitch[0] + X]);
+            }
+            app_log("  %s %s\n", k == 0 ? "gpu" : k == 1 ? "ref" : "up ", line);
+        }
     if (fx[0] < 0 && fx[1] >= 0)                  /* chroma only: Cb GPU - FFmpeg, 16x16 from the first block */
         for (int y = fy[1] & ~7; y < (fy[1] & ~7) + 16 && y < h / 2; y++) {
             char line[16 * 4 + 1] = "";

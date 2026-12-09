@@ -187,6 +187,7 @@ typedef struct GpuSliceRefs {
     int16_t lw[2][32][2];               /* luma weight, offset */
     int16_t cw[2][32][2][2];            /* chroma [plane] weight, offset */
     uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
+    uint8_t paff, fpar[2][32];          /* a field picture: the parity of each reference field (1 bottom) */
 } GpuSliceRefs;
 extern GpuSliceRefs ff_h264_gpujob_slices[256];
 extern uint8_t *ff_h264_gpujob_refidx1;
@@ -762,6 +763,14 @@ void BiWeights(const GpuSliceRefs *t, int r0, int r1, int p, int slice, int par,
     out[3] = (short)(1 << (dn + 1));
 }
 
+/* A field macroblock's reference index r: MBAFF counts fields (frame index r >> 1, the same parity first); a field
+ * picture lists fields (index r, its own parity). MC slot: 32 + 2 x index + the reference field's parity. */
+static inline int FIdx(const GpuSliceRefs *t, int r) { return t && t->paff ? (r < 16 ? r : 32) : r >> 1; }
+static inline int FSlot(const GpuSliceRefs *t, int l, int r, int f, int par)
+{
+    return 32 + 2 * f + (t && t->paff ? t->fpar[l][r] : (r & 1) ^ par);
+}
+
 int McJobs(int *bad)
 {
     return McJobsRange(0, g_mbs, 0, g_mcCount, g_mcFirst, bad);
@@ -789,15 +798,15 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
             int r0 = tab ? g_refIdx[mb * 4 + q] : 0, r1 = tab ? g_refIdx1[mb * 4 + q] : 255;
             bool u0 = r0 != 255, u1 = r1 != 255;
             /* a field macroblock's index counts fields: frame index >> 1, the same parity first */
-            int f0 = fld && u0 ? r0 >> 1 : r0, f1 = fld && u1 ? r1 >> 1 : r1;
+            int f0 = fld && u0 ? FIdx(tab, r0) : r0, f1 = fld && u1 ? FIdx(tab, r1) : r1;
             if ((u0 && (f0 >= 32 || tab && (tab->set[0][f0] < 0 || tab->set[0][f0] >= g_nsets))) ||
                 (u1 && (f1 >= 32 || tab->set[1][f1] < 0 || tab->set[1][f1] >= g_nsets)) || (!u0 && !u1)) {
                 nbad++;
                 u0 = true; u1 = false; r0 = f0 = 0;
             }
             if (fld) {                  /* slots: 32 + 2 x frame + the reference field's parity */
-                if (u0) r0 = 32 + 2 * f0 + ((r0 & 1) ^ par);
-                if (u1) r1 = 32 + 2 * f1 + ((r1 & 1) ^ par);
+                if (u0) r0 = FSlot(tab, 0, r0, f0, par);
+                if (u1) r1 = FSlot(tab, 1, r1, f1, par);
             }
             const short *m1 = g_mv1 + (mb * 16 + b) * 2;
             if (u0) {
@@ -894,15 +903,15 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
             int r0 = tab ? g_refIdx[mb * 4 + q] : 0, r1 = tab ? g_refIdx1[mb * 4 + q] : 255;
             bool u0 = r0 != 255, u1 = r1 != 255;
             /* a field macroblock's index counts fields: frame index >> 1, the same parity first */
-            int f0 = fld && u0 ? r0 >> 1 : r0, f1 = fld && u1 ? r1 >> 1 : r1;
+            int f0 = fld && u0 ? FIdx(tab, r0) : r0, f1 = fld && u1 ? FIdx(tab, r1) : r1;
             if ((u0 && (f0 >= 32 || tab && (tab->set[0][f0] < 0 || tab->set[0][f0] >= g_nsets))) ||
                 (u1 && (f1 >= 32 || tab->set[1][f1] < 0 || tab->set[1][f1] >= g_nsets)) || (!u0 && !u1)) {
                 nbad++;
                 u0 = true; u1 = false; r0 = f0 = 0;
             }
             if (fld) {                  /* slots: 32 + 2 x frame + the reference field's parity */
-                if (u0) r0 = 32 + 2 * f0 + ((r0 & 1) ^ par);
-                if (u1) r1 = 32 + 2 * f1 + ((r1 & 1) ^ par);
+                if (u0) r0 = FSlot(tab, 0, r0, f0, par);
+                if (u1) r1 = FSlot(tab, 1, r1, f1, par);
             }
             const short *m1 = g_mv1 + (mb * 16 + b) * 2;
             bool sub = false;
@@ -1165,6 +1174,11 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
         }
         const int mx = mb % g_mbw, my = mb / g_mbw, fld = mbaff ? g_field[mb] : 0;
         const Rec *r = &rec[mb];
+        if (r->intra == 2) {                    /* a field picture: the other field's macroblock */
+            cl[mb] = 0;
+            g_mbLevel[mb] = 0;
+            continue;
+        }
         int cx0 = mx * 4, cy0 = my * 4;
         for (int i = 0; i < 16; i++)            /* inter and unsupported macroblocks: level 0 */
             cell[(cy0 + (i >> 2)) * w4 + cx0 + (i & 3)] = 0;

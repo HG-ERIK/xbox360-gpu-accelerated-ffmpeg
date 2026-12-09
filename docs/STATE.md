@@ -51,9 +51,17 @@ prediction).
 ## Conformance (ITU-T H.264.1 bitstreams, AVCv1 and FRExt, 8-bit)
 
 167 streams through bench list mode (one FFmpeg reference run, one GPU check run each): 0 mismatches, 0 errors.
-106 decode fully on the GPU. The rest stop at the first picture the GPU path does not build: field pictures (PAFF)
-41, intra PCM or other unsupported cases 12, other slice cases 6, monochrome 2. Those streams are tested only up to
-that picture. The streams are not in the repo.
+145 decode fully on the GPU. The rest (22) stop at the first picture the GPU path does not build: intra PCM or
+other unsupported cases, field or MBAFF slices that do not start a macroblock row, monochrome. Those streams are
+tested only up to that picture. The streams are not in the repo.
+
+Field pictures (PAFF): FFmpeg already places a field's macroblocks at frame rows 2 y + parity, so a field picture
+runs on the MBAFF path as a frame of field macroblocks whose other field is absent (record intra 2, no filter; its
+tiles keep the first field's final pixels, the copy-out writes them back unchanged). Each field is its own GPU
+picture. References are fields: MC slot 32 + 2 x index + the field's parity (up to 16 per list); implicit weights
+per slot. 39 of the 47 streams with field pictures decode fully on the GPU, all bit-exact; the other 8 stop at
+slices that start inside a macroblock row or at unsupported intra. Speed (ms per frame, wall, overlapped): CVPA1
+12.0, CAPA1 15.1 (CIF), Sharp_MP_Field_1 22.5 (720x480). No 1080i PAFF clip to bench (x264 encodes MBAFF only).
 
 MR9_BT_B (MBAFF) differed from run to run in its deblocked edges: the MBAFF deblock job list is one buffer, and
 the next picture's CPU refilled it while the GPU still read it. The refill now waits for the fence of the picture
@@ -74,8 +82,8 @@ mc_part does.
 - Long-term references: implemented, tested only by the conformance streams that decode on the GPU.
 - Interlaced on the GPU: MBAFF is done (intra, field MC, B, deblocking), bit-exact on 1080i x264 clips (35% field
   macroblocks, made with tinterlace from a progressive clip): I, P, B without deblocking (one slice) and two clips
-  with deblocking (5 slices). Field pictures (PAFF) and MBAFF slices that do not start a macroblock pair row are
-  still reported as unsupported (software decode). Off by default (the stream decodes in software, as it is
+  with deblocking (5 slices). Field pictures (PAFF) are done too (see Conformance). MBAFF and field slices that do
+  not start a macroblock row are still reported as unsupported (software decode). Off by default (the stream decodes in software, as it is
   faster there): the app turns it on with x360hw_allow_interlaced(1) before the decoder opens; the bench does. PAFF test clips cannot be made locally (x264 encodes MBAFF
   only, Quick Sync does not start on the Dell): needs the conformance streams.
   MBAFF deblocking: FFmpeg's loop filter runs in the parse (it has every MBAFF rule) and records the edges through
@@ -108,4 +116,3 @@ mc_part does.
 1. Software fallback inside FFmpeg (today the app reopens a plain decoder on AVERROR_PATCHWELCOME): on an
    unsupported slice header, copy the reference pictures from the GPU planes into FFmpeg's buffers and continue
    in software.
-2. Field pictures (PAFF) on the GPU.
