@@ -366,6 +366,9 @@ void __cdecl main()
             yuv_count = 0;
             for (int i = 0; i < KEEP; i++) { free(ref_pic[i]); ref_pic[i] = NULL; free(ref_mv[i]); ref_mv[i] = NULL; }
             free(clip.data); free(clip.offset); free(clip.size);
+            MEMORYSTATUS ms;
+            GlobalMemoryStatus(&ms);
+            app_log("memory free %u KB\n", (unsigned)(ms.dwAvailPhys / 1024));
             if (app_log_file) fflush(app_log_file);
         }
         fclose(list);

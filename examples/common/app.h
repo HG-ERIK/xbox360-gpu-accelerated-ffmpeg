@@ -199,6 +199,7 @@ static bool app_load_clip(const char *path, app_clip *clip)
         }
     }
     av_parser_close(p);
+    avcodec_close(c);           /* frees priv_data; the context was never opened */
     av_free(c);
     free(raw);
     return clip->count > 0;
@@ -229,7 +230,7 @@ static AVCodecContext *app_open_software(bool fast)
         c->flags2 |= CODEC_FLAG2_FAST;
         c->skip_loop_filter = AVDISCARD_ALL;
     }
-    if (avcodec_open2(c, codec, NULL) < 0) { av_free(c); return NULL; }
+    if (avcodec_open2(c, codec, NULL) < 0) { avcodec_close(c); av_free(c); return NULL; }
     return c;
 }
 
