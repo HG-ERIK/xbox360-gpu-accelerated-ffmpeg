@@ -95,6 +95,18 @@ Explicit weighted prediction: tested by the conformance streams (CVWP1/2/3/5). F
 an earlier slice when a P slice has no weights; the GPU applies chroma weights only with use_weight 1, as FFmpeg's
 mc_part does.
 
+## Robustness
+
+- Damaged streams: 75 files made from 15 conformance and local clips (bit flips, truncation, dropped NAL units,
+  zeroed and random bytes). All 75 finish without a hang or crash. The output differs from FFmpeg's (different
+  error concealment), and some switch to software.
+- Open/close: the example apps leaked about 430 KB per loaded clip (codec context freed without avcodec_close);
+  fixed. FFmpeg's own allocations are back to zero after every close. Free memory still drops by about 120 KB per
+  open/close cycle with streams of mixed sizes; the cause is not found (not av_malloc, not the threads), probably
+  heap fragmentation in the bench.
+- Soak: 120 streams in a row (1080p30, 720p game clip, 1080p game clip, 300 pictures each, about 95 minutes):
+  all bit-exact, free memory 471 MB at the start, 456 MB at the end.
+
 ## Not done
 
 - Long-term references: implemented, tested only by the conformance streams that decode on the GPU.
