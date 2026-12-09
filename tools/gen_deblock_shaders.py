@@ -5,7 +5,7 @@ into src/shaders/<name>.h. The deblocking shaders db_*.h in that folder were wri
     python tools/gen_deblock_shaders.py
 
 Tiles: luma element (tile, c, r) = tile * 64 + c * 16 + r holds pixels 4c..4c+3 of row r; chroma the same with
-8x8 (tile * 16 + c * 8 + r). Macroblock (x, y) is tile (x + y) * 68 + y. Planes: row-major, 4 pixels per element.
+8x8 (tile * 16 + c * 8 + r). Macroblock (x, y) is tile (x + y) * 90 + y. Planes: row-major, 4 pixels per element.
 Constants: c0 export stream, c1 W = (-, first plane element, first tile element, V plane - U plane),
 c2 (0, 1, 0, 0), c3 R = (macroblocks per row, 1 / that, V tiles - U tiles, plane pitch in elements).
 """
@@ -39,7 +39,7 @@ def export(idx, values):
 def luma(to_tiles):
     s = HEAD + ("  float ix = index + W.x, mb = floor( ix * 0.25 ), band = ix - 4 * mb;\n"
                 "  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
-                "  float tl = W.z + ( ( mx + my ) * 68 + my ) * 64 + band * 4;\n")
+                "  float tl = W.z + ( ( mx + my ) * 90 + my ) * 64 + band * 4;\n")
     for r in range(4):
         s += "  float pl%d = W.y + ( my * 16 + band * 4 + %d ) * R.w + mx * 4;\n" % (r, r)
     for c in range(4):
@@ -61,7 +61,7 @@ def chroma(to_tiles):
     s = HEAD + ("  float ix = index + W.x, mb = floor( ix * 0.25 ), part = ix - 4 * mb;\n"
                 "  float plane = floor( part * 0.5 ), band = part - 2 * plane;\n"
                 "  float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;\n"
-                "  float tl = W.z + plane * R.z + ( ( mx + my ) * 68 + my ) * 16 + band * 4;\n")
+                "  float tl = W.z + plane * R.z + ( ( mx + my ) * 90 + my ) * 16 + band * 4;\n")
     for r in range(4):
         s += "  float pl%d = W.y + plane * W.w + ( my * 8 + band * 4 + %d ) * R.w + mx * 2;\n" % (r, r)
     for c in range(2):
@@ -258,8 +258,8 @@ def luma_v_rows():
   float jq = floor( ( index + 0.5 ) * 0.25 ), r = index - 4 * jq, jn = jq + W.x;
   float yy = floor( ( jq + 0.5 ) * 0.25 ) + W.y;
   float part = jq + W.y * 4 - yy * 4, my = yy, mx = S.x - yy;
-  float own = W.z + ( ( mx + my ) * 68 + my ) * 64 + part * 4 + r;
-  float adL = own - 4304, adB = own + 16, adC = own + 32, adD = own + 48;
+  float own = W.z + ( ( mx + my ) * 90 + my ) * 64 + part * 4 + r;
+  float adL = own - 5712, adB = own + 16, adC = own + 32, adD = own + 48;
   float4 pxL, pxA, pxB, pxC, pxD, jA, jB, jT;
   asm { vfetch pxL, adL, texcoord0
  vfetch pxA, own, texcoord0
@@ -297,8 +297,8 @@ def chroma_v_rows():
   float yy = floor( ( jq + 0.5 ) * 0.25 ) + W.y;
   float part = jq + W.y * 4 - yy * 4, my = yy, mx = S.x - yy;
   float plane = floor( part * 0.5 ), sub = part - 2 * plane;
-  float mb = W.z + plane * W.w + ( ( mx + my ) * 68 + my ) * 16;
-  float adB = mb + sub * 4 + r, adA = adB - 1080, adC = adB + 8;
+  float mb = W.z + plane * W.w + ( ( mx + my ) * 90 + my ) * 16;
+  float adB = mb + sub * 4 + r, adA = adB - 1432, adC = adB + 8;
   float4 pxA, pxB, pxC, jA, jB, jT;
   asm { vfetch pxA, adA, texcoord0
  vfetch pxB, adB, texcoord0
@@ -342,7 +342,7 @@ def mbaff_luma_v():
     s = luma_v_rows()
     old = s[s.index("  float jq = floor"):s.index("  float adL")]
     return s.replace(old, MB_POS + "  float my = floor( Y / 16 );\n"
-                     "  float own = W.z + ( ( mx + my ) * 68 + my ) * 64 + Y - 16 * my;\n")
+                     "  float own = W.z + ( ( mx + my ) * 90 + my ) * 64 + Y - 16 * my;\n")
 
 
 def mbaff_chroma_v():
@@ -350,8 +350,8 @@ def mbaff_chroma_v():
     s = chroma_v_rows()
     old = s[s.index("  float jq = floor"):s.index("  float4 pxA")]
     s = s.replace(old, MB_POS + "  float my = floor( Y / 8 ), r = 0;\n"
-                  "  float mb = W.z + jP.z * W.w + ( ( mx + my ) * 68 + my ) * 16;\n"
-                  "  float adB = mb + Y - 8 * my, adA = adB - 1080, adC = adB + 8;\n")
+                  "  float mb = W.z + jP.z * W.w + ( ( mx + my ) * 90 + my ) * 16;\n"
+                  "  float adB = mb + Y - 8 * my, adA = adB - 1432, adC = adB + 8;\n")
     return s.replace("  float4 pxA, pxB, pxC, jA, jB, jT;\n", "  float4 pxA, pxB, pxC, jA, jB, jT;\n", 1)
 
 
@@ -374,7 +374,7 @@ def mbaff_h(chroma):
         n = nm(k)
         sz, el = (8, 16) if chroma else (16, 64)
         s += "  float y_%s = Y + rs * %d, t_%s = floor( y_%s / %d );\n" % (n, k, n, n, sz)
-        s += "  float a_%s = base + ( ( mx + t_%s ) * 68 + t_%s ) * %d + y_%s - %d * t_%s;\n" % (n, n, n, el, n, sz, n)
+        s += "  float a_%s = base + ( ( mx + t_%s ) * 90 + t_%s ) * %d + y_%s - %d * t_%s;\n" % (n, n, n, el, n, sz, n)
         s += "  float4 %s;\n  asm { vfetch %s, a_%s, texcoord0 };\n" % (n, n, n)
     if chroma:
         s += "  CEdge( wm2, wm1, w0, w1, jA.w, jA.y, jB );\n  CEdge( w2, w3, w4, w5, jA.z, jA.x, jT );\n"

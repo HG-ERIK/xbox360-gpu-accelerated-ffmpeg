@@ -206,7 +206,7 @@ namespace {
  * edge 0, 1; b = tc per lane of edge 0, t = of edge 1 (0 = off, 255 = strong). */
 struct Job { BYTE a[4], b[4], t[4], x, y, part, pad; };
 
-const int ROWS = 68;                /* the shaders' tile layout: macroblock (x, y) is tile (x + y) * 68 + y */
+const int ROWS = 90;                /* the shaders' tile layout: macroblock (x, y) is tile (x + y) * 90 + y */
 int g_mbw, g_mbh, g_mbs, g_w, g_h, g_steps, g_stepJobs;
 int g_lumaBase, g_cplane, g_chromaBase, g_ljob, g_cjob, g_plane, g_pitchY, g_pitchC, g_planeU, g_planeV;
 int g_planeC, g_planeIn, g_planeInU, g_planeInV;   /* planes: out set (detile, next picture's reference), in set (copy in) */
@@ -263,9 +263,9 @@ int g_inj;                          /* job list (16 bytes per job, sorted by lev
 int *g_cell;                        /* levels: luma 4x4 cells [mbh * 4][mbw * 4], then chroma per macroblock */
 int *g_inCount;                     /* [level][shader] */
 int g_inLevels, g_inMax;
-int g_inNeed[120 + 68];             /* per deblock wave w: the last intra level in macroblocks with x + y <= w + 2 */
+int g_inNeed[256 + 90];             /* per deblock wave w: the last intra level in macroblocks with x + y <= w + 2 */
 struct InJob { int key; short j[4]; } *g_inTmp;
-short g_mbLevel[120 * 68];           /* per macroblock: its last intra level (0: inter) */
+short g_mbLevel[256 * 90];           /* per macroblock: its last intra level (0: inter) */
 BYTE *g_field;                      /* per macroblock: 1 = field macroblock (MBAFF), written by the parse */
 int *g_rowL, *g_rowC;               /* MBAFF intra levels per picture row (IntraRange) */
 IDirect3DVertexDeclaration9 *g_inDecl;
@@ -473,7 +473,7 @@ int MbaffBuild(bool fill)
 {
     const int waves = g_mbw + g_mbh / 2 - 1;
     MJ *out = (MJ *)g_mbJob;
-    static int cur[(120 + 34) * 8];
+    static int cur[(256 + 45) * 8];
     if (!fill)
         memset(cur, 0, sizeof(cur));
     else
@@ -784,7 +784,7 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
 {
     const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
     const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
-    static short key[8160 * 8];
+    static short key[256 * 90 * 8];
     int nbad = 0;
     memset(cnt, 0, MCK * sizeof(int));
     const bool mbaff = ff_h264_gpujob_mbaff && g_field;
@@ -889,7 +889,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
         return one;
     const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
     const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
-    static short key[8160 * 8];
+    static short key[256 * 90 * 8];
     int nbad = 0;
     memset(cnt, 0, MCK * sizeof(int));
     const bool mbaff = ff_h264_gpujob_mbaff && g_field;
@@ -1862,7 +1862,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     QueryPerformanceFrequency(&g_freq);
     g_mbw = (width + 15) / 16;
     g_mbh = (height + 15) / 16;
-    if (g_mbw > 120 || g_mbh > ROWS || g_mbh < 4)     /* 4 rows: room for the scratch macroblock */
+    if (g_mbw > 255 || g_mbh > ROWS || g_mbh < 4)     /* 4 rows: room for the scratch macroblock */
         return false;
     g_gpuEdges = gpu_edges;
     g_mbs = g_mbw * g_mbh;
@@ -1893,8 +1893,8 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_planeU = g_plane + ((g_pitchY * g_h + 1023) & ~1023);
     g_planeV = g_planeU + g_planeC;
     g_setSize = g_planeV + g_planeC - g_plane;
-    /* as many sets as fit in 32 MB (the exports reach no further), at least 3: the layout below takes about
-     * 2 * (g_plane - g_rec) + (sets + 1) * g_setSize elements after g_rec */
+    /* The planes are their own allocation (g_pmem). Export streams index at most 2^23 elements, so everything the
+     * passes export (tiles, edge jobs) lies below g_rec; the shaders' float indices are exact below 2^24. */
     g_nsets = MAXSETS;
     for (int k = 0; k < g_nsets; k++)
         g_set[k] = g_plane + k * g_setSize;
@@ -1914,7 +1914,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_size = (DWORD)(extra + g_inEnd - g_rec) * 4 + 4096;
     g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES);
     g_pmem = (BYTE *)XPhysicalAlloc((DWORD)g_nsets * g_setSize * 4, MAXULONG_PTR, 4096, PAGE_READWRITE);
-    if (!g_mem || !g_pmem || g_size > 32 * 1024 * 1024) {
+    if (!g_mem || !g_pmem || g_rec >= 1 << 23 || g_size / 4 > 1 << 24) {
         Release();
         return false;
     }
@@ -1948,7 +1948,8 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     Flush(g_mem, g_size);
     XGSetVertexBufferHeader(g_size, 0, 0, 0, &g_vb);
     XGOffsetResourceAddress(&g_vb, g_mem);
-    GPU_SET_MEMEXPORT_STREAM_CONSTANT(&g_sc, g_mem, g_size / 4 - 1, SURFACESWAP_LOW_RED, GPUSURFACENUMBER_UINTEGER,
+    GPU_SET_MEMEXPORT_STREAM_CONSTANT(&g_sc, g_mem, (g_size / 4 < 1 << 23 ? g_size / 4 : 1 << 23) - 1,
+                                      SURFACESWAP_LOW_RED, GPUSURFACENUMBER_UINTEGER,
                                       GPUCOLORFORMAT_8_8_8_8, GPUENDIAN128_8IN32);
     D3DVERTEXELEMENT9 el[25];
     int n = 0;

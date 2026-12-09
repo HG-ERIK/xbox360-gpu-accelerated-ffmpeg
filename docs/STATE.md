@@ -5,7 +5,7 @@
 - High profile 8-bit 4:2:0 progressive, CABAC and CAVLC (Baseline, Main, High).
 - I, P and B pictures: multiple references, list reordering, direct spatial and temporal, b-pyramid.
 - Weighted prediction: explicit in P pictures, implicit in B pictures.
-- 1280x720 and 1920x1080.
+- Any size up to 2560x1440 (160x90 macroblocks). Larger streams fall back to FFmpeg software.
 - First picture: slice threads now run in parallel from the first picture on (was serial).
 - Standard FFmpeg interface: `get_format` (x360hw_get_format) picks `AV_PIX_FMT_X360`; the frame's textures and
   planes are in `AVFrame.data[3]` (X360HwPicture). Bench and player use only FFmpeg's own calls. The GPU decoder
@@ -26,6 +26,24 @@ Decode call time per access unit and wall time per picture, ms (bench, 300 pictu
 | 720p CAVLC High | 9.4 | 14.3 | 82 | 10.3 |
 
 The max is always the first picture: the GPU decoder opens inside that call.
+
+## Sizes and frame rates
+
+x264 High, 8 slices, 2 B frames, game footage, 300 pictures. Wall time per picture, ms:
+
+| Clip | Mbit/s | FFmpeg | GPU | needed |
+|---|---|---|---|---|
+| 854x480 120 fps | 6 | 18.7 | 5.2 | 8.3 |
+| 1280x720 60 fps | 10 | 43.4 | 10.7 | 16.7 |
+| 1920x1080 30 fps | 15 | 99.5 | 23.5 | 33.3 |
+| 1920x1080 60 fps | 20 | 97.8 | 21.3 | 16.7 |
+| 2560x1440 30 fps | 25 | 195.6 | 42.0 | 33.3 |
+| 3840x2160 30 fps | 40 | 433.3 | software | 33.3 |
+
+2560x1440 is the limit. The exported tiles and jobs must stay below 2^23 elements (memexport index range), and the
+shader inputs share one vertex buffer whose float indices are exact only below 2^24. 4K would need separate vertex
+buffers for the inputs and more memory than is left (IDCT lists, 20 plane sets of 12.6 MB). Above the limit the
+GPU decoder does not open and FFmpeg decodes in software.
 
 ## Modes (standard FFmpeg options)
 

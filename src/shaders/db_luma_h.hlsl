@@ -55,7 +55,7 @@ void main( int index : INDEX )
  vfetch jB, jn, position1
  vfetch jT, jn, position2
  vfetch jP, jn, position3 };
-  float own = W.z + ( ( jP.w + jP.z ) * 68 + jP.z ) * 64 + jP.y * 16, top = own - 4404, top1 = top + 1;
+  float own = W.z + ( ( jP.w + jP.z ) * 90 + jP.z ) * 64 + jP.y * 16, top = own - 5812, top1 = top + 1;
   float4 tp0;
   asm { vfetch tp0, top, normal0 };
   float4 tp1;

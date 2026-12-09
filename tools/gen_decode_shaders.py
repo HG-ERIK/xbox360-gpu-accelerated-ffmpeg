@@ -250,10 +250,10 @@ def mc_luma(c, bi=False, entry=False):
           "#if MBAFF\n"
           "  float fld = B( jq.w, 256 ), par = fld * B( my, 1 ), rs = fld + 1;\n"
           "  float yb = fld > 0.5 ? ( my - par ) * 16 + 8 * by + par : my * 16 + 4 * by, ty = floor( yb / 16 );\n"
-          "  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 64 + bx * 16 + yb - 16 * ty;\n"
+          "  float dest = W.z + ( ( mx + ty ) * 90 + ty ) * 64 + bx * 16 + yb - 16 * ty;\n"
           "#else\n"
           "  float fld = 0, rs = 1;\n"
-          "  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;\n"
+          "  float dest = W.z + ( ( mx + my ) * 90 + my ) * 64 + bx * 16 + by * 4;\n"
           "#endif\n")
     s += bi_combine("dest") if bi else weight()
     s += "  float rb = W.y + mb * 96 + blk * 4;\n"
@@ -305,9 +305,9 @@ void main( int index : INDEX )
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
 #if MBAFF
   float yb = fld > 0.5 ? ( my - par ) * 8 + 8 * floor( quad / 2 ) + par : my * 8 + 4 * floor( quad / 2 ), ty = floor( yb / 8 );
-  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 16 + B( quad, 1 ) * 8 + yb - 8 * ty;
+  float dest = W.z + ( ( mx + ty ) * 90 + ty ) * 16 + B( quad, 1 ) * 8 + yb - 8 * ty;
 #else
-  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
+  float dest = W.z + ( ( mx + my ) * 90 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
 #endif
 """
     s += bi_combine("dest") if bi else weight()
@@ -340,14 +340,14 @@ float TileL( float X, float Y )
   Y = FY( Y, 16 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 16 ), my = floor( Y / 16 );
-  return W.z + ( ( mx + my ) * 68 + my ) * 64 + floor( ( X - 16 * mx ) / 4 ) * 16 + ( Y - 16 * my );
+  return W.z + ( ( mx + my ) * 90 + my ) * 64 + floor( ( X - 16 * mx ) / 4 ) * 16 + ( Y - 16 * my );
 }
 float TileC( float X, float Y, float plane )
 {
   Y = FY( Y, 8 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 8 ), my = floor( Y / 8 );
-  return W.w + plane * R.z + ( ( mx + my ) * 68 + my ) * 16 + floor( ( X - 8 * mx ) / 4 ) * 8 + ( Y - 8 * my );
+  return W.w + plane * R.z + ( ( mx + my ) * 90 + my ) * 16 + floor( ( X - 8 * mx ) / 4 ) * 8 + ( Y - 8 * my );
 }
 [maxtempreg(64)]
 void main( int index : INDEX )

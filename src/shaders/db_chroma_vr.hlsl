@@ -53,8 +53,8 @@ void main( int index : INDEX )
   float yy = floor( ( jq + 0.5 ) * 0.25 ) + W.y;
   float part = jq + W.y * 4 - yy * 4, my = yy, mx = S.x - yy;
   float plane = floor( part * 0.5 ), sub = part - 2 * plane;
-  float mb = W.z + plane * W.w + ( ( mx + my ) * 68 + my ) * 16;
-  float adB = mb + sub * 4 + r, adA = adB - 1080, adC = adB + 8;
+  float mb = W.z + plane * W.w + ( ( mx + my ) * 90 + my ) * 16;
+  float adB = mb + sub * 4 + r, adA = adB - 1432, adC = adB + 8;
   float4 pxA, pxB, pxC, jA, jB, jT;
   asm { vfetch pxA, adA, texcoord0
  vfetch pxB, adB, texcoord0

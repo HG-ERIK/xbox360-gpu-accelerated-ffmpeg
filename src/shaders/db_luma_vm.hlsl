@@ -54,12 +54,12 @@ void main( int index : INDEX )
   float4 jA, jB, jT, jP;
   float yy = floor( ( index + 0.5 ) * 0.25 ) + W.y;
   jP = float4( 0, index + W.y * 4 - yy * 4, yy, S.x - yy );
-  float own = W.z + ( ( jP.w + jP.z ) * 68 + jP.z ) * 64 + jP.y * 4;
+  float own = W.z + ( ( jP.w + jP.z ) * 90 + jP.z ) * 64 + jP.y * 4;
   float idx4 = own + 48;
   float idx3 = own + 32;
   float idx2 = own + 16;
   float idx1 = own + 0;
-  float idx0 = own + -4304;
+  float idx0 = own + -5712;
   float4 px0_0;
   asm { vfetch px0_0, idx0, texcoord0 };
   float4 px0_1;

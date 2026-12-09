@@ -54,8 +54,8 @@ void main( int index : INDEX )
   asm { vfetch jP, jn, position3 };
   float Y = jP.x * 256 + jP.y, mx = jP.w;
   float my = floor( Y / 8 ), r = 0;
-  float mb = W.z + jP.z * W.w + ( ( mx + my ) * 68 + my ) * 16;
-  float adB = mb + Y - 8 * my, adA = adB - 1080, adC = adB + 8;
+  float mb = W.z + jP.z * W.w + ( ( mx + my ) * 90 + my ) * 16;
+  float adB = mb + Y - 8 * my, adA = adB - 1432, adC = adB + 8;
   float4 pxA, pxB, pxC, jA, jB, jT;
   asm { vfetch pxA, adA, texcoord0
  vfetch pxB, adB, texcoord0

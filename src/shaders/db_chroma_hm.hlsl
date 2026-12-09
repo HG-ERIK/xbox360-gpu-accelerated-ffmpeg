@@ -54,8 +54,8 @@ void main( int index : INDEX )
   float yy = floor( ( index + 0.5 ) * 0.25 ) + W.y;
   jP = float4( 0, index + W.y * 4 - yy * 4, yy, S.x - yy );
   float plane = floor( jP.y * 0.5 ), sub = jP.y - 2 * plane;
-  float mb = W.z + plane * W.w + ( ( jP.w + jP.z ) * 68 + jP.z ) * 16;
-  float own = mb + sub * 8, top = own - 1098, top1 = top + 1, own2 = own + 2, own3 = own + 3;
+  float mb = W.z + plane * W.w + ( ( jP.w + jP.z ) * 90 + jP.z ) * 16;
+  float own = mb + sub * 8, top = own - 1450, top1 = top + 1, own2 = own + 2, own3 = own + 3;
   float4 tp0;
   asm { vfetch tp0, top, normal0 };
   float4 tp1;

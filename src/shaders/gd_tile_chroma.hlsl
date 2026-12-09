@@ -7,7 +7,7 @@ void main( int index : INDEX )
   float ix = index + W.x, mb = floor( ix * 0.25 ), part = ix - 4 * mb;
   float plane = floor( part * 0.5 ), band = part - 2 * plane;
   float my = floor( ( mb + 0.5 ) * R.y ), mx = mb - R.x * my;
-  float tl = W.z + plane * R.z + ( ( mx + my ) * 68 + my ) * 16 + band * 4;
+  float tl = W.z + plane * R.z + ( ( mx + my ) * 90 + my ) * 16 + band * 4;
   float pl0 = W.y + plane * W.w + ( my * 8 + band * 4 + 0 ) * R.w + mx * 2;
   float pl1 = W.y + plane * W.w + ( my * 8 + band * 4 + 1 ) * R.w + mx * 2;
   float pl2 = W.y + plane * W.w + ( my * 8 + band * 4 + 2 ) * R.w + mx * 2;

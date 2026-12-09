@@ -49,9 +49,9 @@ void main( int index : INDEX )
   float4 px2 = float4( b2.x, b2.y, b3.x, b3.y ), px3 = float4( b2.z, b2.w, b3.z, b3.w );
 #if MBAFF
   float yb = fld > 0.5 ? ( my - par ) * 8 + 8 * floor( quad / 2 ) + par : my * 8 + 4 * floor( quad / 2 ), ty = floor( yb / 8 );
-  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 16 + B( quad, 1 ) * 8 + yb - 8 * ty;
+  float dest = W.z + ( ( mx + ty ) * 90 + ty ) * 16 + B( quad, 1 ) * 8 + yb - 8 * ty;
 #else
-  float dest = W.z + ( ( mx + my ) * 68 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
+  float dest = W.z + ( ( mx + my ) * 90 + my ) * 16 + B( quad, 1 ) * 8 + floor( quad / 2 ) * 4;
 #endif
   px0 = clamp( floor( ( px0 * WT.x + WT.y ) / WT.z ), 0, 255 );
   px1 = clamp( floor( ( px1 * WT.x + WT.y ) / WT.z ), 0, 255 );

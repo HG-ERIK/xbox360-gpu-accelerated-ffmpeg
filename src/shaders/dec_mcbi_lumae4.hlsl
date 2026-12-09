@@ -56,10 +56,10 @@ void main( int index : INDEX )
 #if MBAFF
   float fld = B( jq.w, 256 ), par = fld * B( my, 1 ), rs = fld + 1;
   float yb = fld > 0.5 ? ( my - par ) * 16 + 8 * by + par : my * 16 + 4 * by, ty = floor( yb / 16 );
-  float dest = W.z + ( ( mx + ty ) * 68 + ty ) * 64 + bx * 16 + yb - 16 * ty;
+  float dest = W.z + ( ( mx + ty ) * 90 + ty ) * 64 + bx * 16 + yb - 16 * ty;
 #else
   float fld = 0, rs = 1;
-  float dest = W.z + ( ( mx + my ) * 68 + my ) * 64 + bx * 16 + by * 4;
+  float dest = W.z + ( ( mx + my ) * 90 + my ) * 64 + bx * 16 + by * 4;
 #endif
   float ti0 = dest + 0 * rs;
   float4 t0;

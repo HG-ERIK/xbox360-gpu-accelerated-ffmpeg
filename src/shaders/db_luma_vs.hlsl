@@ -55,8 +55,8 @@ void main( int index : INDEX )
  vfetch jB, jn, position1
  vfetch jT, jn, position2
  vfetch jP, jn, position3 };
-  float own = W.z + ( ( jP.w + jP.z ) * 68 + jP.z ) * 64 + jP.y * 4;
-  float idx0 = own + -4304;
+  float own = W.z + ( ( jP.w + jP.z ) * 90 + jP.z ) * 64 + jP.y * 4;
+  float idx0 = own + -5712;
   float4 px0_0;
   asm { vfetch px0_0, idx0, texcoord0 };
   float4 px0_1;

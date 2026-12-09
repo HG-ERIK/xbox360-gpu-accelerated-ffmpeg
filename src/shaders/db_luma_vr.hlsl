@@ -52,8 +52,8 @@ void main( int index : INDEX )
   float jq = floor( ( index + 0.5 ) * 0.25 ), r = index - 4 * jq, jn = jq + W.x;
   float yy = floor( ( jq + 0.5 ) * 0.25 ) + W.y;
   float part = jq + W.y * 4 - yy * 4, my = yy, mx = S.x - yy;
-  float own = W.z + ( ( mx + my ) * 68 + my ) * 64 + part * 4 + r;
-  float adL = own - 4304, adB = own + 16, adC = own + 32, adD = own + 48;
+  float own = W.z + ( ( mx + my ) * 90 + my ) * 64 + part * 4 + r;
+  float adL = own - 5712, adB = own + 16, adC = own + 32, adD = own + 48;
   float4 pxL, pxA, pxB, pxC, pxD, jA, jB, jT;
   asm { vfetch pxL, adL, texcoord0
  vfetch pxA, own, texcoord0

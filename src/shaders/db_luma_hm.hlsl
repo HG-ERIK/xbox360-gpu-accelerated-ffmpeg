@@ -54,7 +54,7 @@ void main( int index : INDEX )
   float4 jA, jB, jT, jP;
   float yy = floor( ( index + 0.5 ) * 0.25 ) + W.y;
   jP = float4( 0, index + W.y * 4 - yy * 4, yy, S.x - yy );
-  float own = W.z + ( ( jP.w + jP.z ) * 68 + jP.z ) * 64 + jP.y * 16, top = own - 4404, top1 = top + 1;
+  float own = W.z + ( ( jP.w + jP.z ) * 90 + jP.z ) * 64 + jP.y * 16, top = own - 5812, top1 = top + 1;
   float own12 = own + 12;
   float own8 = own + 8;
   float own4 = own + 4;

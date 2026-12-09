@@ -196,7 +196,7 @@ bool gpu_idct_open(int width, int height)
     gpu_idct_close();
     QueryPerformanceFrequency(&g_freq);
     g_mbs = ((width + 15) / 16) * ((height + 15) / 16);
-    if (g_mbs > 8160)
+    if (g_mbs > 256 * 90)
         return false;
     g_lists.cap4 = g_mbs * 24 + GJ_CTX * GJ_CHUNK4;     /* room for the unused rest of every context's last chunk */
     g_lists.cap8 = g_mbs * 4 + GJ_CTX * GJ_CHUNK8;
@@ -317,12 +317,13 @@ bool gpu_idct_early;
 static void DrawOwned(D3DDevice *d, int who)
 {
     BYTE *lists = g_mem + g_set * g_setBytes;
-    /* every chunk of a 120 x 68 picture (3092 / 2072): a chunk left out would be drawn after the MC that adds it */
-    static int c4[4096], c8[4096];
+    /* every chunk of the largest picture (256 x 90 macroblocks: 8672 / 5792): a chunk left out would be drawn
+     * after the MC that adds it */
+    static int c4[16384], c8[16384];
     int n4 = 0, n8 = 0;
     for (int c = 0; c < g_lists.nown4; c++) {
         int o = g_lists.own4[c];
-        if (o && o != 255 && (!who || o == who) && n4 < 4096 && (c + 1) * GJ_CHUNK4 <= g_lists.cap4) {
+        if (o && o != 255 && (!who || o == who) && n4 < 16384 && (c + 1) * GJ_CHUNK4 <= g_lists.cap4) {
             Flush(lists + c * GJ_CHUNK4 * 48, GJ_CHUNK4 * 48);
             g_lists.own4[c] = 255;
             c4[n4++] = c;
@@ -330,7 +331,7 @@ static void DrawOwned(D3DDevice *d, int who)
     }
     for (int c = 0; c < g_lists.nown8; c++) {
         int o = g_lists.own8[c];
-        if (o && o != 255 && (!who || o == who) && n8 < 4096 && (c + 1) * GJ_CHUNK8 <= g_lists.cap8) {
+        if (o && o != 255 && (!who || o == who) && n8 < 16384 && (c + 1) * GJ_CHUNK8 <= g_lists.cap8) {
             Flush(lists + g_off8 + c * GJ_CHUNK8 * 144, GJ_CHUNK8 * 144);
             g_lists.own8[c] = 255;
             c8[n8++] = c;

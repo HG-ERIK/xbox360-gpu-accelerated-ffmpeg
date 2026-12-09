@@ -14,14 +14,14 @@ float TileL( float X, float Y )
   Y = FY( Y, 16 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 16 ), my = floor( Y / 16 );
-  return W.z + ( ( mx + my ) * 68 + my ) * 64 + floor( ( X - 16 * mx ) / 4 ) * 16 + ( Y - 16 * my );
+  return W.z + ( ( mx + my ) * 90 + my ) * 64 + floor( ( X - 16 * mx ) / 4 ) * 16 + ( Y - 16 * my );
 }
 float TileC( float X, float Y, float plane )
 {
   Y = FY( Y, 8 );
   X = max( X, 0 ); Y = max( Y, 0 );
   float mx = floor( X / 8 ), my = floor( Y / 8 );
-  return W.w + plane * R.z + ( ( mx + my ) * 68 + my ) * 16 + floor( ( X - 8 * mx ) / 4 ) * 8 + ( Y - 8 * my );
+  return W.w + plane * R.z + ( ( mx + my ) * 90 + my ) * 16 + floor( ( X - 8 * mx ) / 4 ) * 8 + ( Y - 8 * my );
 }
 [maxtempreg(64)]
 void main( int index : INDEX )

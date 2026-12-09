@@ -4421,7 +4421,7 @@ static void er_add_slice(H264Context *h, int startx, int starty,
 /* GPU decoder groundwork, M0 (ff_h264_gpujob_mode): per macroblock a hash of everything the parse produced
  * (type, modes, motion, coefficients), its kind and slice; ff_h264_gpujob_picture() sums them up per picture and
  * counts the dependent intra steps a GPU wavefront would need. Slice threads write only their own macroblocks. */
-#define GJ_MAX_MB (120 * 68)
+#define GJ_MAX_MB (256 * 90)
 static uint32_t gj_hash[GJ_MAX_MB];
 static uint8_t  gj_kind[GJ_MAX_MB];     /* 0 inter, 1 skip, 2 I4x4, 3 I8x8, 4 I16x16, 5 PCM, 255 not decoded */
 static uint8_t  gj_flags[GJ_MAX_MB];    /* 1 sub-8x8 partition, 2 inter with 8x8 transform */

@@ -55,8 +55,8 @@ void main( int index : INDEX )
  vfetch jT, jn, position2
  vfetch jP, jn, position3 };
   float plane = floor( jP.y * 0.5 ), sub = jP.y - 2 * plane;
-  float mb = W.z + plane * W.w + ( ( jP.w + jP.z ) * 68 + jP.z ) * 16;
-  float idx1 = mb + sub * 4, idx0 = idx1 - 1080, idx2 = idx1 + 8;
+  float mb = W.z + plane * W.w + ( ( jP.w + jP.z ) * 90 + jP.z ) * 16;
+  float idx1 = mb + sub * 4, idx0 = idx1 - 1432, idx2 = idx1 + 8;
   float4 px0_0;
   asm { vfetch px0_0, idx0, texcoord0 };
   float4 px0_1;
