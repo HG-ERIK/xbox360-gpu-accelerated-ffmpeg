@@ -842,7 +842,7 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
     fst[MCK - 1] = 0;
     short *L = (short *)(g_mem + g_mcl * 4) + base * 32;
     short *BL = (short *)(g_mem + g_mcc * 4) + base * 32;
-    static int w[MCK];
+    int w[MCK] = { 0 };                 /* write positions; two threads feed slices at once */
     memcpy(w, fst, sizeof(int) * (MCK - 1));
     for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + n;
          mb++, mx = mx + 1 == g_mbw ? (my++, 0) : mx + 1) {
@@ -963,7 +963,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
     }
     short *L = (short *)(g_mem + g_mcl * 4) + base * 32;        /* up to 8 jobs per quadrant */
     short *BL = (short *)(g_mem + g_mcc * 4) + base * 32;
-    static int w[MCK];
+    int w[MCK] = { 0 };                 /* write positions; two threads feed slices at once */
     memcpy(w, fst, sizeof(int) * (MCK - 1));
     for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + n;
          mb++, mx = mx + 1 == g_mbw ? (my++, 0) : mx + 1) {
@@ -1688,13 +1688,28 @@ static bool Sliced(void)
     return g_early && g_full && g_resMem && g_gpuEdges && !(gpu_deblock_test & 3);
 }
 
-/* The feeder thread (hardware thread 0, idle while the decoder thread waits for the slices): sends each parsed
+/* The feeder thread (hardware thread 5; thread 0 runs the decoder, which feeds too while it waits): sends each parsed
  * slice's IDCT and MC to the GPU and builds its intra jobs, so the slice threads go on parsing. */
 static struct { int tag, first, mbs; } g_feedQ[256];
-static volatile long g_feedIn, g_feedOut, g_feedQuit;
+static volatile long g_feedIn, g_feedClaim, g_feedOut, g_feedQuit;    /* queued, taken, done */
 static HANDLE g_feedSem, g_feedDone, g_feedThread;
 static CRITICAL_SECTION g_feedLock;
 static void FeedSlice(int tag, int first, int mbs);
+
+/* Takes one queued slice and feeds it; false when none is left. */
+static bool FeedOne(void)
+{
+    long c;
+    do {
+        c = g_feedClaim;
+        if (c == g_feedIn)
+            return false;
+    } while (InterlockedCompareExchange(&g_feedClaim, c + 1, c) != c);
+    FeedSlice(g_feedQ[c & 255].tag, g_feedQ[c & 255].first, g_feedQ[c & 255].mbs);
+    InterlockedIncrement(&g_feedOut);
+    SetEvent(g_feedDone);
+    return true;
+}
 
 static DWORD WINAPI Feeder(void *)
 {
@@ -1702,17 +1717,16 @@ static DWORD WINAPI Feeder(void *)
         WaitForSingleObject(g_feedSem, INFINITE);
         if (g_feedQuit)
             return 0;
-        long k = g_feedOut & 255;
-        FeedSlice(g_feedQ[k].tag, g_feedQ[k].first, g_feedQ[k].mbs);
-        InterlockedIncrement(&g_feedOut);
-        SetEvent(g_feedDone);
+        FeedOne();
     }
 }
 
+/* Waits for the queued slices; the calling thread feeds the ones the feeder has not taken yet. */
 void gpu_deblock_sync(void)
 {
     while (g_feedThread && g_feedOut != g_feedIn)
-        WaitForSingleObject(g_feedDone, 2);
+        if (!FeedOne())
+            WaitForSingleObject(g_feedDone, 2);
 }
 
 void gpu_deblock_set_early(bool early)
@@ -1732,12 +1746,12 @@ void gpu_deblock_set_early(bool early)
         return;
     static bool lockInit;
     if (!lockInit) { InitializeCriticalSection(&g_feedLock); lockInit = true; }
-    g_feedIn = g_feedOut = g_feedQuit = 0;
+    g_feedIn = g_feedClaim = g_feedOut = g_feedQuit = 0;
     g_feedSem = CreateSemaphore(NULL, 0, 256, NULL);
     g_feedDone = CreateEvent(NULL, FALSE, FALSE, NULL);
     g_feedThread = CreateThread(NULL, 64 * 1024, Feeder, NULL, CREATE_SUSPENDED, NULL);
     if (g_feedThread) {
-        XSetThreadProcessor(g_feedThread, 0);
+        XSetThreadProcessor(g_feedThread, 5);
         ResumeThread(g_feedThread);
     }
     ff_h264_gpujob_slice_hook = gpu_deblock_slice;

@@ -134,7 +134,14 @@ mc_part does.
   The same code linked in another order runs 12.72 ms instead of 12.46 on g720: the hot parse code (about 50 KB) is
   larger than the 32 KB instruction cache, so the layout alone moves the time by about 0.25 ms. Packing it into one
   section (#pragma code_seg, also hottest first) gave 12.68 and 12.57: no gain, not kept.
-- 1080p60: not real time (the CPU parse is the limit).
+- 1080p60: 21.1 ms per picture (47 fps) on the x264 matrix clip; the CPU parse is the whole time, the GPU is hidden.
+  Per picture: slice dispatch 13.5 ms (8 slices on 4 threads, the slowest slice decides), then 6.8 ms on one
+  thread (B strengths 2.6, the feeder's last slices 2.8, the frame build 1.4). The feeder now runs on hardware
+  thread 5 and the decoder thread feeds too while it waits (21.6 -> 21.1 ms). Tried and dropped: B strengths
+  in the slice threads (the slowest slice gets longer: slower) and feeding slices in parts of 256 macroblocks
+  (no gain). All six hardware threads are busy, so moving work around gains little; 60 fps needs less CPU work
+  (the MC job lists cost about 11 ms per picture over all slices) or frame threading (pictures in parallel; all
+  GPU per-picture state is global today).
 - CABAC decode speed: 720p P game clip, per picture, summed over the slice threads: macroblock decode 26.8 ms (of
   it the residual 17.6), GPU job fill 6.3; one slice alone takes 7.9 of the 9.8 ms. The bin decoder is already
   branchless and keeps its state in registers; its cost is the chain of dependent table loads per bin. Tried, no
