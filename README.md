@@ -22,25 +22,27 @@ decoder. Anything the GPU path cannot handle yet, and every other codec, simply 
 | ✅ | Intra 4x4, 8x8, 16x16, 8x8 transform | |
 | ✅ | Deblocking filter | |
 | ✅ | Multiple slices per picture | |
-| ✅ | 1280x720 and 1920x1080 | tested |
+| ✅ | Any size up to 2560x1440 | larger streams decode in software |
 | ✅ | Standard FFmpeg hwaccel interface (`get_format`, textures in `AVFrame`) | |
-| ✅ | Interlaced, MBAFF | off by default (slower than software, see below) |
-| ⬜ | Interlaced, field pictures (PAFF) | software for now |
+| ✅ | Interlaced: MBAFF and field pictures (PAFF) | off by default (MBAFF is slower than software, see below) |
+| ✅ | `low_delay`, `skip_loop_filter`, holding up to 4 output pictures (`x360hw_frame_hold`) | |
 | ⬜ | Long-term reference pictures | implemented, not tested yet |
 | ⬜ | HEVC | research |
 
 ## Speed
 
-Average milliseconds per frame on the Xbox 360 (x264 High profile, 300 frames):
+Average milliseconds per picture on the Xbox 360 (x264 High profile, 8 slices, 2 B frames, 300 pictures):
 
-| Clip | FFmpeg | With the GPU |
-|---|---|---|
-| 1280x720, P frames | 42.9 | 12.6 |
-| 1280x720, B frames | 49.7 | 12.3 |
-| 1920x1080, B frames | 110.3 | 25.8 |
-| 1920x1080, P frames | 88.1 | 21.2 |
+| Clip | Mbit/s | FFmpeg | With the GPU | Needed for real time |
+|---|---|---|---|---|
+| 854x480, 120 fps | 6 | 18.7 | 5.2 | 8.3 |
+| 1280x720, 60 fps | 10 | 43.4 | 10.7 | 16.7 |
+| 1920x1080, 30 fps | 15 | 99.5 | 23.5 | 33.3 |
+| 1920x1080, 60 fps | 20 | 97.8 | 21.1 | 16.7 |
+| 2560x1440, 30 fps | 25 | 195.6 | 42.0 | 33.3 |
+| 3840x2160, 30 fps | 40 | 433.3 | software | 33.3 |
 
-The full table is in the technical part below.
+More clips are in the technical part below.
 
 ## Use
 
@@ -93,7 +95,7 @@ textures. The GPU starts on each slice while the CPU parses the next ones, so mo
 frame, 12 ms per 1080p frame) is hidden in the parse time and the CPU parse sets the speed. More in
 [docs/DESIGN.md](docs/DESIGN.md).
 
-### Full speed table
+### More speed results
 
 Four slice threads, x264 High profile, 8 slices, 300 frames, three runs per row. "With the GPU" is the time per
 frame with the CPU parse and the GPU overlapped. Every GPU frame was compared with FFmpeg's software output:
@@ -120,9 +122,15 @@ clip, because the CPU parse and job building take longer than a whole software d
 
 ### Conformance
 
-Of the 167 official H.264 conformance streams (ITU-T H.264.1) we tested, 106 decode fully on the GPU. Most of the
-others need field pictures (PAFF). Up to the first frame the GPU path cannot build, all 167 match
-FFmpeg exactly.
+Of the 167 official H.264 conformance streams (ITU-T H.264.1) we tested, 145 decode fully on the GPU. The other 22
+match FFmpeg up to the first picture the GPU path cannot build.
+
+### Robustness
+
+75 damaged streams finished without a hang or crash. 120 streams in a row (about 95 minutes) were bit-exact.
+
+Known issue: free memory drops by about 120 KB per open/close cycle when stream sizes are mixed. The cause is not
+known yet.
 
 ### Other notes
 
@@ -132,10 +140,9 @@ with FFmpeg and libx264 on a PC.
 
 ## Roadmap
 
-1. Field pictures (PAFF) on the GPU.
-2. Switch to software inside the decoder when a stream needs it, without reopening.
-3. Faster MBAFF, then 1080p60.
-4. HEVC: research.
+1. Switch to software inside the decoder when a stream needs it, without reopening.
+2. Faster MBAFF, then 1080p60.
+3. HEVC: research.
 
 ## License
 
