@@ -1,4 +1,4 @@
-# Xbox 360 GPU-accelerated FFmpeg
+# FFmpeg for Xbox 360 with GPU support
 
 FFmpeg for Xbox 360 homebrew with H.264 decoding on the console's GPU. 720p at 60 frames per second and 1080p at 30
 play in real time; FFmpeg alone takes about 43 ms for a 720p picture, too slow even for 30 frames per second.
@@ -11,7 +11,7 @@ XBMC-360 port of FFmpeg 1.2, and the API is FFmpeg's own.
 
 You need a console that runs homebrew (RGH, JTAG or a devkit).
 
-1. Download `player.zip` from [Releases](https://github.com/HG-ERIK/xbox360-gpu-accelerated-ffmpeg/releases) and unpack it.
+1. Download `player.zip` from [Releases](https://github.com/HG-ERIK/ffmpeg-xbox360-gpu/releases) and unpack it.
 2. Copy the folder to the console and start `player.xex`.
 3. Pick a video. A plays and pauses, B goes back to the list, Back quits.
 

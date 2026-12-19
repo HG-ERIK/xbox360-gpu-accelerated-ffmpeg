@@ -373,7 +373,7 @@ static int choose_file(int selected, const char *message)
         int top = selected / rows * rows;
         D3DDevice *d = x360hw_lock();
         d->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(16, 18, 22), 1, 0);
-        draw_text(d, 76, 48, 1, "Xbox 360 GPU-accelerated FFmpeg");
+        draw_text(d, 76, 48, 1, "FFmpeg for Xbox 360 with GPU support");
         if (!file_count)
             draw_text(d, 76, 130, 0.8f, "No videos. Copy .h264 files next to player.xex.");
         for (int i = top; i < file_count && i < top + rows; i++) {
