@@ -58,13 +58,14 @@ static D3DVertexDeclaration *app_decl;
 static const char app_vs_src[] =
     "struct V { float4 pos : POSITION; float2 uv : TEXCOORD0; };\n"
     "V main(V v) { return v; }\n";
-static const char app_ps_src[] =       /* BT.601, limited range */
+static const char app_ps_src[] =       /* limited range; m: the color matrix */
     "sampler ty : register(s0); sampler tu : register(s1); sampler tv : register(s2);\n"
+    "float4 m : register(c0);\n"
     "float4 main(float2 uv : TEXCOORD0) : COLOR {\n"
     "    float y = 1.164383 * (tex2D(ty, uv).r - 0.062745);\n"
     "    float u = tex2D(tu, uv).r - 0.501961;\n"
     "    float v = tex2D(tv, uv).r - 0.501961;\n"
-    "    return float4(y + 1.596027 * v, y - 0.391762 * u - 0.812968 * v, y + 2.017232 * u, 1);\n"
+    "    return float4(y + m.x * v, y - m.y * u - m.z * v, y + m.w * u, 1);\n"
     "}\n";
 
 static bool app_shader(const char *src, const char *profile, ID3DXBuffer **code)
@@ -115,13 +116,18 @@ static bool app_init_display(void)
     return true;
 }
 
-/* Draws three L8 textures (Y, U, V) over the whole screen and presents. width x height: the visible part of a
- * texture of tex_w x tex_h texels. */
-static void app_draw_yuv(D3DTexture *tex[3], int width, int height, int tex_w, int tex_h)
+/* Draws three L8 textures (Y, U, V) centered on a black screen; call between x360hw_lock and Present.
+ * width x height: the visible part of a texture of tex_w x tex_h texels. aspect: shape of the shown picture. */
+static void app_draw_yuv(D3DDevice *d, D3DTexture *tex[3], int width, int height, int tex_w, int tex_h,
+                         float aspect, bool bt709)
 {
-    D3DDevice *d = x360hw_lock();
-    float u1 = (float)width / tex_w, v1 = (float)height / tex_h;
-    const float q[4][4] = { { -1, 1, 0, 0 }, { 1, 1, u1, 0 }, { -1, -1, 0, v1 }, { 1, -1, u1, v1 } };
+    static const float bt601_m[4] = { 1.596027f, 0.391762f, 0.812968f, 2.017232f };
+    static const float bt709_m[4] = { 1.792741f, 0.213249f, 0.532909f, 2.112402f };
+    float u1 = (float)width / tex_w, v1 = (float)height / tex_h, screen = 16.0f / 9;
+    float x = aspect < screen ? aspect / screen : 1, y = aspect > screen ? screen / aspect : 1;
+    const float q[4][4] = { { -x, y, 0, 0 }, { x, y, u1, 0 }, { -x, -y, 0, v1 }, { x, -y, u1, v1 } };
+    d->Clear(0, NULL, D3DCLEAR_TARGET, 0, 1, 0);
+    d->SetPixelShaderConstantF(0, bt709 ? bt709_m : bt601_m, 1);
     d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     d->SetRenderState(D3DRS_ZENABLE, FALSE);
     d->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
@@ -131,8 +137,6 @@ static void app_draw_yuv(D3DTexture *tex[3], int width, int height, int tex_w, i
     for (int i = 0; i < 3; i++) d->SetTexture(i, tex[i]);
     d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(q[0]));
     for (int i = 0; i < 3; i++) d->SetTexture(i, NULL);
-    d->Present(NULL, NULL, NULL, NULL);
-    x360hw_unlock();
 }
 
 /* ---------------------------------------------------------------- clip */
@@ -142,6 +146,13 @@ struct app_clip {
     int *offset, *size, count;
     int width, height;          /* from the first decoded picture */
 };
+
+static AVCodecParserContext *app_open_parser(void)
+{
+    static bool registered;
+    if (!registered) { av_register_codec_parser(&ff_h264_parser); registered = true; }
+    return av_parser_init(AV_CODEC_ID_H264);
+}
 
 /* Reads an Annex B H.264 file and splits it into access units with FFmpeg's parser. */
 static bool app_load_clip(const char *path, app_clip *clip)
@@ -160,9 +171,7 @@ static bool app_load_clip(const char *path, app_clip *clip)
 
     AVCodec *codec = &ff_h264_decoder;
     AVCodecContext *c = avcodec_alloc_context3(codec);
-    static bool registered;
-    if (!registered) { av_register_codec_parser(&ff_h264_parser); registered = true; }
-    AVCodecParserContext *p = av_parser_init(AV_CODEC_ID_H264);
+    AVCodecParserContext *p = app_open_parser();
     int cap = 1024, used = 0;
     clip->data = (uint8_t *)malloc(n + cap * FF_INPUT_BUFFER_PADDING_SIZE);
     clip->offset = (int *)malloc(cap * sizeof(int));

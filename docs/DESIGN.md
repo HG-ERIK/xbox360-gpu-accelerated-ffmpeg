@@ -22,8 +22,8 @@ the GPU builds N. Each slice's IDCT and motion compensation are queued as soon a
   `ff_h264_hl_decode_mb`. Per macroblock it writes a 80-byte record (type, partitions, motion vectors, intra modes,
   QPs, coded-block bits) and the dequantized coefficients into lists the GPU reads. Luma and chroma DC transforms
   stay on the CPU. Edge drawing, error concealment and border backups are skipped.
-- Features the GPU path does not build are flagged in `ff_h264_gpujob_bad` (B slices, weighted prediction,
-  field coding, other formats, references without a plane set, sub-8x8 motion partitions). `avcodec_decode_video2`
+- Features the GPU path does not build are flagged in `ff_h264_gpujob_bad` (intra PCM, monochrome,
+  interlaced slices that start inside a macroblock row, references without a plane set). `avcodec_decode_video2`
   returns `AVERROR_PATCHWELCOME` and the caller continues with plain FFmpeg.
 - `get_format`: the 4:2:0 list offers `AV_PIX_FMT_X360` first. `x360hw_get_format` takes it when the GPU decoder
   opens (h264.c sets the coded size before calling get_format) and installs the hooks `ff_h264_gpujob_begin` and
@@ -50,7 +50,7 @@ with exact rules: 8-bit values are read as `floor(t * 255 + 0.5)`, a shift as `f
    horizontal-edge step; 720p takes 248 steps.
 5. Detile (`gd_detile_*`): tiles to planes with a 256-byte aligned pitch, read through LIN_L8 texture headers.
 
-Three plane sets: the reference, the one being written, the one being shown.
+20 plane sets: 16 for the decoder (references and pictures waiting for output) and 4 the app may hold.
 
 ## Checking
 

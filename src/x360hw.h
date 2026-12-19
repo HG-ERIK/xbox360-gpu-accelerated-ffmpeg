@@ -46,7 +46,7 @@ D3DDevice *x360hw_lock(void);
 void x360hw_unlock(void);
 
 /* AVCodecContext.get_format for FFmpeg's H.264 decoder: AV_PIX_FMT_X360 when the GPU decoder opens for the
- * stream's size (up to 1920x1088), else FFmpeg's default choice. */
+ * stream's size (up to 2560x1440), else FFmpeg's default choice. */
 enum AVPixelFormat x360hw_get_format(struct AVCodecContext *c, const enum AVPixelFormat *fmt);
 /* Modes, through FFmpeg's own options (set before avcodec_open2):
  *   flags |= CODEC_FLAG_LOW_DELAY  each picture comes out of the call that decodes it (no reordering delay)
