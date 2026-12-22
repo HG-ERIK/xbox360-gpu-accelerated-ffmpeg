@@ -7,21 +7,8 @@ The CPU reads the bitstream and the GPU builds the picture. The output is the sa
 software decoder. Other codecs, and H.264 streams the GPU path does not support, decode in software. The base is the
 XBMC-360 port of FFmpeg 1.2, and the API is FFmpeg's own.
 
-## Try it
-
-You need a console that runs homebrew (RGH, JTAG or a devkit).
-
-1. Download `player.zip` from [Releases](https://github.com/HG-ERIK/ffmpeg-xbox360-gpu/releases) and unpack it.
-2. Copy the folder to the console and start `player.xex`.
-3. Pick a video. A plays and pauses, B goes back to the list, Back quits.
-
-The player shows the resolution, frame rate, decode time per picture and whether the GPU or the CPU is decoding. It
-has no sound and reads raw `.h264` files only. To convert an MP4 or MKV that contains H.264, run this on a PC and copy
-the result next to `player.xex`:
-
-```
-ffmpeg -i movie.mp4 -an -c:v copy movie.h264
-```
+[GPU Player 360](https://github.com/HG-ERIK/gpu-player-360) is a video player built on it, with sound, MKV and MP4
+files and subtitles.
 
 ## What works on the GPU
 
@@ -87,13 +74,15 @@ Options:
 
 | | |
 |---|---|
+| `thread_type = FF_THREAD_SLICE` | parses the slices of one picture at once: lowest delay, for streams |
+| `thread_type = FF_THREAD_FRAME` | parses up to 6 pictures at once: for films, which mostly have one slice per picture |
 | `CODEC_FLAG_LOW_DELAY` | no reordering delay, for streaming |
 | `skip_loop_filter` | no deblocking on the chosen pictures: less GPU work, lower quality |
-| `x360hw_frame_hold` | keeps up to 4 decoded pictures, so a player can decode ahead |
+| `x360hw_frame_hold` | keeps up to 4 decoded pictures (8 with `FF_THREAD_FRAME`), so a player can decode ahead |
 | `x360hw_allow_interlaced(1)` | interlaced streams on the GPU |
 
-[examples/player](examples/player/main.cpp) is the complete source of the player. Link `x360hw.lib`, `avcodec.lib`,
-`avutil.lib` and `pthreads.lib`.
+Link `x360hw.lib`, `avcodec.lib`, `avutil.lib` and `pthreads.lib`, and `avformat.lib` and `zlib.lib` to open MKV and MP4
+files. The source of GPU Player 360 is a complete example.
 
 ## Build
 
@@ -104,14 +93,14 @@ set XEDK=C:\Program Files (x86)\Microsoft Xbox 360 SDK
 python build.py
 ```
 
-The libraries, `player.xex` and `bench.xex` go to `build/`. `bench` decodes `game:\clip.h264` with FFmpeg and with the
+The libraries and `bench.xex` go to `build/`. `bench` decodes `game:\clip.h264` with FFmpeg and with the
 GPU, compares every picture and writes the times to `game:\bench.txt`.
 
 ## Testing
 
-- 167 ITU-T H.264.1 conformance streams: 145 decode fully on the GPU. The other 22 match FFmpeg up to the first
-  picture the GPU path does not support.
-- 75 damaged streams finished without a hang or crash.
+- 173 ITU-T H.264.1 conformance streams with `FF_THREAD_SLICE`: 149 decode fully on the GPU, 5 in software. The other
+  19 match FFmpeg up to the first picture the GPU path does not support.
+- 75 damaged streams finished without a hang or crash, with slice and with frame threads.
 - 120 streams in a row (about 95 minutes) matched FFmpeg on every picture.
 
 Known issue: free memory drops by about 120 KB each time a decoder is opened and closed when stream sizes are mixed.
