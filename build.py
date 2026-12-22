@@ -171,7 +171,7 @@ def xex(name, sources):
     rsp = exe + ".rsp"
     with open(rsp, "w") as f:
         f.write("\n".join('"%s"' % o for o in [j[1] for j in jobs] + libs + SDK_LIBS))
-    rc, out = run([LINK, "/nologo", "/XEX:NO", "/OUT:" + exe, "/OPT:REF", "/OPT:ICF", "/STACK:524288", "@" + rsp])
+    rc, out = run([LINK, "/nologo", "/XEX:NO", "/OUT:" + exe, "/OPT:REF", "/OPT:ICF", "/STACK:524288", "/MAP:" + os.path.splitext(exe)[0] + ".map", "@" + rsp])
     if rc:
         print(out[-3000:])
         return False

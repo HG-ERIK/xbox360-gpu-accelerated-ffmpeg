@@ -223,6 +223,7 @@ static void app_packet(const app_clip *clip, int i, AVPacket *pkt)
 
 /* Plain FFmpeg H.264 decoder, 4 slice threads. fast: FFmpeg's fast mode without deblocking. */
 static int app_flags;                           /* added to AVCodecContext.flags (e.g. CODEC_FLAG_LOW_DELAY) */
+static int app_frame_threads;                   /* decode N pictures at once instead of 4 slices */
 static enum AVDiscard app_skip_lf;              /* AVCodecContext.skip_loop_filter */
 
 static AVCodecContext *app_open_software(bool fast)
@@ -231,8 +232,8 @@ static AVCodecContext *app_open_software(bool fast)
     AVCodecContext *c = avcodec_alloc_context3(codec);
     if (!c) return NULL;
     c->err_recognition = AV_EF_CAREFUL;
-    c->thread_type = FF_THREAD_SLICE;
-    c->thread_count = 4;
+    c->thread_type = app_frame_threads ? FF_THREAD_FRAME : FF_THREAD_SLICE;
+    c->thread_count = app_frame_threads ? app_frame_threads : 4;
     c->flags |= app_flags;
     c->skip_loop_filter = app_skip_lf;
     if (fast) {

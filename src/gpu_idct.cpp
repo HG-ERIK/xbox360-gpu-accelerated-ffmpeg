@@ -13,21 +13,8 @@
 #include "shaders/dec_idct4.h"
 #include "shaders/dec_idct8.h"
 
-/* Same layout and constants as GpuCoefLists in h264.h. */
-#define GJ_CHUNK4 64
-#define GJ_CHUNK8 16
-#define GJ_CTX    32
-struct CoefLists {
-    int16_t *b4, *b8;
-    int cap4, cap8;
-    volatile long n4, n8;
-    struct { long cur4, end4, cur8, end8, pad[28]; } ctx[GJ_CTX];
-    uint8_t *own4, *own8;
-    int nown4, nown8;
-};
-
 extern "C" {
-extern CoefLists *ff_h264_gpujob_coefs;
+#include "libavcodec/h264_gpujob.h"
 void ff_h264_idct_add_8_c(uint8_t *dst, int16_t *block, int stride);
 void ff_h264_idct8_add_8_c(uint8_t *dst, int16_t *block, int stride);
 }
@@ -35,11 +22,13 @@ void ff_h264_idct8_add_8_c(uint8_t *dst, int16_t *block, int stride);
 namespace {
 
 int g_mbs;
-DWORD g_size, g_off8, g_offRes, g_setBytes, g_fence[2];
-int g_set;
+DWORD g_size, g_off8, g_offRes, g_setBytes, g_fence[GJ_MAXJOBS];
+bool g_flushed[GJ_MAXJOBS];         /* gpu_idct_parsed filled and flushed the lists */
+int g_set;                          /* a list set per GpuJob; g_set: the current one */
 BYTE *g_mem;
-__declspec(align(128)) CoefLists g_lists;   /* each context's chunk state in its own cache line */
-IDirect3DVertexBuffer9 g_vb[2];
+__declspec(align(128)) GpuCoefLists g_listSet[GJ_MAXJOBS];     /* each context's chunk state in its own cache line */
+#define g_lists g_listSet[g_set]
+IDirect3DVertexBuffer9 g_vb[GJ_MAXJOBS];
 IDirect3DVertexDeclaration9 *g_decl;
 IDirect3DPixelShader9 *g_ps;
 IDirect3DVertexShader9 *g_vs4, *g_vs8;
@@ -64,8 +53,10 @@ void Invalidate(const void *p, size_t n)
 double Run(int n4, int n8, bool wait)
 {
     BYTE *lists = g_mem + g_set * g_setBytes;
-    Flush(lists, (size_t)n4 * 48);
-    Flush(lists + g_off8, (size_t)n8 * 144);
+    if (!g_flushed[g_set]) {
+        Flush(lists, (size_t)n4 * 48);
+        Flush(lists + g_off8, (size_t)n8 * 144);
+    }
     LARGE_INTEGER t0, t1;
     QueryPerformanceCounter(&t0);
     D3DDevice *d = gfx_begin();
@@ -179,9 +170,11 @@ void Add(char *msg, size_t max, const char *fmt, ...)
 
 void Release()
 {
-    ff_h264_gpujob_coefs = NULL;
-    free(g_lists.own4); free(g_lists.own8);
-    g_lists.own4 = g_lists.own8 = NULL;
+    for (g_set = GJ_MAXJOBS - 1; g_set >= 0; g_set--) {
+        free(g_lists.own4); free(g_lists.own8);
+        g_lists.own4 = g_lists.own8 = NULL;
+    }
+    g_set = 0;
     if (g_vs4) { g_vs4->Release(); g_vs4 = NULL; }
     if (g_vs8) { g_vs8->Release(); g_vs8 = NULL; }
     if (g_ps) { g_ps->Release(); g_ps = NULL; }
@@ -191,35 +184,41 @@ void Release()
 
 }
 
-bool gpu_idct_open(int width, int height)
+bool gpu_idct_open(int width, int height, GpuJob *jobs, int njobs)
 {
     gpu_idct_close();
     QueryPerformanceFrequency(&g_freq);
     g_mbs = ((width + 15) / 16) * ((height + 15) / 16);
     if (g_mbs > 256 * 90)
         return false;
-    g_lists.cap4 = g_mbs * 24 + GJ_CTX * GJ_CHUNK4;     /* room for the unused rest of every context's last chunk */
-    g_lists.cap8 = g_mbs * 4 + GJ_CTX * GJ_CHUNK8;
-    g_lists.nown4 = g_lists.cap4 / GJ_CHUNK4;
-    g_lists.nown8 = g_lists.cap8 / GJ_CHUNK8;
-    g_lists.own4 = (uint8_t *)calloc(g_lists.nown4, 1);
-    g_lists.own8 = (uint8_t *)calloc(g_lists.nown8, 1);
+    bool ok = true;
+    for (g_set = njobs - 1; g_set >= 0; g_set--) {
+        g_lists.cap4 = g_mbs * 24 + GJ_CTX * GJ_CHUNK4;     /* room for the unused rest of every context's last chunk */
+        g_lists.cap8 = g_mbs * 4 + GJ_CTX * GJ_CHUNK8;
+        g_lists.nown4 = g_lists.cap4 / GJ_CHUNK4;
+        g_lists.nown8 = g_lists.cap8 / GJ_CHUNK8;
+        g_lists.own4 = (uint8_t *)calloc(g_lists.nown4, 1);
+        g_lists.own8 = (uint8_t *)calloc(g_lists.nown8, 1);
+        ok = ok && g_lists.own4 && g_lists.own8;
+        jobs[g_set].coefs = &g_lists;
+    }
+    g_set = 0;
     g_off8 = (DWORD)g_lists.cap4 * 48;
     g_setBytes = (g_off8 + (DWORD)g_lists.cap8 * 144 + 4095) & ~4095u;
-    g_offRes = 2 * g_setBytes;              /* two list sets: parse picture N+1 while the GPU reads N's */
+    g_offRes = njobs * g_setBytes;
     g_size = g_offRes + (DWORD)(g_mbs + 1) * 384 * 4;      /* + the spare macroblock of the chunk fill */
-    g_set = 0;
-    g_fence[0] = g_fence[1] = 0;
-    g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES);
-    if (!g_mem)
+    memset(g_fence, 0, sizeof(g_fence));
+    g_mem = ok ? (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES) : NULL;
+    if (!g_mem) {
+        Release();
         return false;
+    }
     memset(g_mem, 0, g_size);
     Flush(g_mem, g_size);
-    g_lists.b4 = (int16_t *)g_mem;
-    g_lists.b8 = (int16_t *)(g_mem + g_off8);
-    g_lists.n4 = g_lists.n8 = 0;
-    for (int k = 0; k < 2; k++) {
-        XGSetVertexBufferHeader(g_setBytes, 0, 0, 0, &g_vb[k]);
+    for (int k = 0; k < njobs; k++) {
+        g_listSet[k].b4 = (int16_t *)(g_mem + k * g_setBytes);
+        g_listSet[k].b8 = (int16_t *)(g_mem + k * g_setBytes + g_off8);
+    XGSetVertexBufferHeader(g_setBytes, 0, 0, 0, &g_vb[k]);
         XGOffsetResourceAddress(&g_vb[k], g_mem + k * g_setBytes);
     }
     GPU_SET_MEMEXPORT_STREAM_CONSTANT(&g_sc, g_mem + g_offRes, (g_mbs + 1) * 384 - 1, SURFACESWAP_LOW_RED, GPUSURFACENUMBER_FLOAT,
@@ -238,7 +237,7 @@ bool gpu_idct_open(int width, int height)
         d->CreatePixelShader((const DWORD *)code->GetBufferPointer(), &g_ps);
         code->Release();
     }
-    bool ok = g_decl && g_ps;
+    ok = g_decl && g_ps;
     ok = SUCCEEDED(d->CreateVertexShader(g_vs_dec_idct4, &g_vs4)) && ok;
     ok = SUCCEEDED(d->CreateVertexShader(g_vs_dec_idct8, &g_vs8)) && ok;
     gfx_end();
@@ -246,7 +245,6 @@ bool gpu_idct_open(int width, int height)
         Release();
         return false;
     }
-    ff_h264_gpujob_coefs = &g_lists;
     return true;
 }
 
@@ -273,42 +271,50 @@ const void *gpu_idct_residual(unsigned *bytes)
 
 static volatile long g_tag;             /* the last slice tag of the picture (chunk owners above GJ_CTX) */
 
-void gpu_idct_begin(void)
+void gpu_idct_begin(int k)
 {
-    if (g_mem) {
-        g_set ^= 1;
-        if (g_fence[g_set])
-            D3DDevice_BlockOnFence(g_fence[g_set]);
-        g_fence[g_set] = 0;
-        g_lists.b4 = (int16_t *)(g_mem + g_set * g_setBytes);
-        g_lists.b8 = (int16_t *)(g_mem + g_set * g_setBytes + g_off8);
-    }
+    g_set = k;
+    if (g_fence[k])
+        D3DDevice_BlockOnFence(g_fence[k]);
+    g_fence[k] = 0;
+    g_flushed[k] = false;
     g_lists.n4 = g_lists.n8 = 0;
     memset(g_lists.ctx, 0, sizeof(g_lists.ctx));
     g_tag = GJ_CTX;
-    if (g_lists.own4) memset(g_lists.own4, 0, g_lists.nown4);
-    if (g_lists.own8) memset(g_lists.own8, 0, g_lists.nown8);
+    memset(g_lists.own4, 0, g_lists.nown4);
+    memset(g_lists.own8, 0, g_lists.nown8);
 }
 
 /* The unused rest of a context's chunks: records for the spare macroblock (zero coefficients). */
-static void FillCtx(int k)
+static void FillCtx(GpuCoefLists &L, int k)
 {
-    for (long a = g_lists.ctx[k].cur4; a < g_lists.ctx[k].end4 && a < g_lists.cap4; a++) {
-        memset(g_lists.b4 + a * 24, 0, 48);
-        g_lists.b4[a * 24] = (int16_t)g_mbs;
+    for (long a = L.ctx[k].cur4; a < L.ctx[k].end4 && a < L.cap4; a++) {
+        memset(L.b4 + a * 24, 0, 48);
+        L.b4[a * 24] = (int16_t)g_mbs;
     }
-    for (long a = g_lists.ctx[k].cur8; a < g_lists.ctx[k].end8 && a < g_lists.cap8; a++) {
-        memset(g_lists.b8 + a * 72, 0, 144);
-        g_lists.b8[a * 72] = (int16_t)g_mbs;
+    for (long a = L.ctx[k].cur8; a < L.ctx[k].end8 && a < L.cap8; a++) {
+        memset(L.b8 + a * 72, 0, 144);
+        L.b8[a * 72] = (int16_t)g_mbs;
     }
-    g_lists.ctx[k].cur4 = g_lists.ctx[k].end4;
-    g_lists.ctx[k].cur8 = g_lists.ctx[k].end8;
+    L.ctx[k].cur4 = L.ctx[k].end4;
+    L.ctx[k].cur8 = L.ctx[k].end8;
 }
 
-static void FillChunks(void)
+static void FillChunks(GpuCoefLists &L)
 {
     for (int k = 0; k < GJ_CTX; k++)
-        FillCtx(k);
+        FillCtx(L, k);
+}
+
+void gpu_idct_parsed(int k)
+{
+    GpuCoefLists &L = g_listSet[k];
+    FillChunks(L);
+    if (L.n4 > L.cap4 || L.n8 > L.cap8)
+        return;                         /* gpu_idct_run fails */
+    Flush(L.b4, (size_t)L.n4 * 48);
+    Flush(L.b8, (size_t)L.n8 * 144);
+    g_flushed[k] = true;
 }
 
 bool gpu_idct_early;
@@ -373,7 +379,7 @@ int gpu_idct_slice_close(int ctx)
 {
     if (!g_mem || ctx < 0 || ctx >= GJ_CTX)
         return 0;
-    FillCtx(ctx);
+    FillCtx(g_lists, ctx);
     long tag = InterlockedIncrement(&g_tag);
     if (tag > 254)
         return 0;
@@ -390,11 +396,12 @@ void gpu_idct_slice_draw(D3DDevice *d, int tag)
         DrawOwned(d, tag);
 }
 
-bool gpu_idct_run(void)
+bool gpu_idct_run(int k)
 {
     if (!g_mem)
         return false;
-    FillChunks();
+    g_set = k;
+    FillChunks(g_lists);
     int n4 = g_lists.n4, n8 = g_lists.n8;
     if (n4 > g_lists.cap4 || n8 > g_lists.cap8)
         return false;
@@ -413,7 +420,7 @@ void gpu_idct_check(struct gpu_idct_stats *s, char *msg, size_t max)
 {
     if (!g_mem)
         return;
-    FillChunks();
+    FillChunks(g_lists);
     int n4 = g_lists.n4, n8 = g_lists.n8;
     if (n4 > g_lists.cap4 || n8 > g_lists.cap8) {
         s->overflow++;

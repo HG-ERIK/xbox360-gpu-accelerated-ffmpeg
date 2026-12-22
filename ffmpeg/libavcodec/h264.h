@@ -565,6 +565,7 @@ typedef struct H264Context {
 
     int slice_context_count;
     FFH264ParallelDiagnostic xbox_parallel_diagnostic;
+    struct GpuJob *gj;                /* GPU decoder: the job of the picture being parsed; NULL: software */
     int gj_ctx;                       /* slice context index (GPU coefficient list chunks) */
     int gj_mbs;                       /* macroblocks parsed into GPU jobs since the last dispatch */
 
@@ -1004,97 +1005,6 @@ static inline int get_avc_nalsize(H264Context *h, const uint8_t *buf,
 }
 void ff_h264_draw_horiz_band(H264Context *h, int y, int height);
 
-/* GPU decoder job, one per macroblock (docs/DESIGN.md): what deblocking needs. */
-typedef struct GpuJobMb {
-    uint8_t  intra, t8, qp, qpc[2];
-    uint8_t  filter;                 /* h->deblocking_filter: 0 off, 1 on, 2 not across slice edges */
-    uint8_t  alpha_off, beta_off;    /* slice_alpha_c0_offset / slice_beta_offset (52 + 2 x offset) */
-    uint16_t nnz;                    /* bit y * 4 + x: luma 4x4 block (x, y) has coefficients */
-    uint16_t slice;
-    uint16_t pad[2];                 /* coded blocks (GPU IDCT on): bit b of pad[0] luma block b (FFmpeg's order),
-                                      * bit k of pad[1] chroma block 16 + k. 80 bytes, motion vectors at 16 */
-    int16_t  mv[16][2];              /* quarter pel per luma 4x4 block, raster order. Intra: bytes 0 kind (1 I16x16,
-                                      * 2 I8x8, 3 I4x4, 4 PCM), 1 16x16 mode, 2 chroma mode, 3-6 8x8 modes, 8-9
-                                      * topleft_samples_available, 10-11 topright_samples_available, rest 0 */
-} GpuJobMb;
-/* Where the jobs go (memory the GPU reads); NULL: an internal array. */
-extern GpuJobMb *ff_h264_gpujob_mbs;
-/* Coefficient lists for the GPU IDCT (mode 8, when set): every 4x4 / 8x8 block with a non-zero coefficient after
- * the luma and chroma DC transforms. 4x4 record: 24 int16 = macroblock, block (0-15 luma in FFmpeg's order,
- * 16-19 Cb, 20-23 Cr), 6 zero, 16 coefficients. 8x8 record: 72 int16 = macroblock, block (0-3), 6 zero, 64
- * coefficients. Coefficients in FFmpeg's block order (dequantized). Filled by the slice threads: each slice
- * context takes chunks of GJ_CHUNK4 / GJ_CHUNK8 records (cache-line aligned, zeroed with dcbz instead of read from
- * memory); the owner fills the unused rest of each chunk with records for the spare macroblock after the last. */
-#define GJ_CHUNK4 64
-#define GJ_CHUNK8 16
-#define GJ_CTX    32
-typedef struct GpuCoefLists {
-    int16_t *b4, *b8;
-    int cap4, cap8;
-    volatile long n4, n8;            /* records reserved (chunks); a count beyond the cap means an overflow */
-    struct { long cur4, end4, cur8, end8, pad[28]; } ctx[GJ_CTX];  /* per slice context, own cache line: next
-                                                                     * record and chunk end */
-    uint8_t *own4, *own8;            /* if set: per chunk, the context that took it + 1 (the caller zeroes them) */
-    int nown4, nown8;
-} GpuCoefLists;
-extern GpuCoefLists *ff_h264_gpujob_coefs;
-/* Plane sets of the GPU decoder (0: one reference, the previous picture). ff_h264_frame_start gives each picture a
- * set no reference picture and no set in ff_h264_gpujob_keep uses, and writes it to ff_h264_gpujob_cur_set. */
-extern int ff_h264_gpujob_sets;
-extern unsigned ff_h264_gpujob_keep;
-/* The app's skip_loop_filter (the GPU decoder sets AVCodecContext.skip_loop_filter to AVDISCARD_ALL for the parse);
- * ff_h264_gpujob_deblock: a slice of the picture being parsed has GPU edges. */
-extern enum AVDiscard ff_h264_gpujob_skip_loop_filter;
-extern int ff_h264_gpujob_deblock;
-extern int ff_h264_gpujob_cur_set;
-/* 4 bytes per macroblock: the plane set of each 8x8 quadrant's reference (raster order); 255 intra. */
-extern uint8_t *ff_h264_gpujob_refs;
-/* 4 bytes per macroblock: the list 0 reference index of each 8x8 quadrant (CPU only). */
-extern uint8_t *ff_h264_gpujob_refidx;
-/* Per slice (index slice_num & 255): the plane set and the explicit weights of every reference (GPU decoder). */
-typedef struct GpuSliceRefs {
-    int8_t  set[2][32];
-    int16_t lw[2][32][2];               /* luma weight, offset */
-    int16_t cw[2][32][2][2];            /* chroma [plane] weight, offset */
-    uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
-    uint8_t paff, fpar[2][32];          /* a field picture: the parity of each reference field (1 bottom) */
-} GpuSliceRefs;
-extern GpuSliceRefs ff_h264_gpujob_slices[256];
-/* B pictures: list 1 reference index per quadrant (4 bytes per macroblock), list 1 motion vectors (16 x 2 int16 per
- * macroblock, raster order), implicit weights per slice (slice_num & 63) [ref0][ref1], CPU only. */
-extern uint8_t *ff_h264_gpujob_refidx1;
-extern int16_t *ff_h264_gpujob_mv1;
-extern int16_t ff_h264_gpujob_implicit[64][32][32];
-/* The picture has B slices; the plane set of the picture FFmpeg output last (display order). */
-extern int ff_h264_gpujob_has_b;
-/* MBAFF: 1 per field macroblock (NULL: not kept); ff_h264_gpujob_mbaff: the picture is an MBAFF frame. */
-extern uint8_t *ff_h264_gpujob_field;
-extern int ff_h264_gpujob_mbaff;
-extern int ff_h264_gpujob_out_set;
-extern void *ff_h264_gpujob_frames[20];
-/* After the parse of a picture with B slices: the motion part of every deblocking strength (FFmpeg's check_mv),
- * 4 bytes per macroblock: byte dir * 2 + pair, bit row_or_column_in_pair * 4 + edge. */
-void ff_h264_gpujob_bmasks(uint8_t *out);
-/* If set: called by the slice thread when a slice is parsed (context, first macroblock, macroblocks). */
-extern void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
-/* Macroblocks parsed into GPU jobs (parse-only mode), summed after each slice dispatch; the caller zeroes it before
- * a picture and compares with the picture's macroblock count (missing slices). */
-extern long ff_h264_gpujob_count;
-/* What the GPU decoder cannot build, seen since the caller zeroed it: stream features (GJ_UNSUPPORTED: switch to
- * FFmpeg) and a reference that is not the previous picture (GJ_REF_NOT_PREV: wait for an IDR). */
-#define GJ_B_SLICE       1
-#define GJ_WEIGHTED      2
-#define GJ_FIELD         4
-#define GJ_FORMAT        8
-#define GJ_REF_IDX      16
-#define GJ_NONREF       32
-#define GJ_CAVLC        64
-#define GJ_UNSUPPORTED 255
-#define GJ_REF_NOT_PREV 256
-extern volatile long ff_h264_gpujob_bad;
-/* Tables for the GPU edge pass: per index 52..103 (alpha, tc0 of bS 1, 2, 3), then per index (beta, 0, 0, 0). */
-void ff_h264_gpujob_tables(float out[104][4]);
-/* C model: the deblocking edges of a picture from its jobs, reported through ff_h264_deblock_hook. */
-void ff_h264_gpujob_edges(const GpuJobMb *mb, int mb_width, int mb_height);
+#include "h264_gpujob.h"
 
 #endif /* AVCODEC_H264_H */

@@ -5,6 +5,8 @@
 #define GPU_DEBLOCK_H
 #include <stdint.h>
 
+struct GpuJob;                      /* libavcodec/h264_gpujob.h */
+
 struct gpu_deblock_times {
     double jobs_ms, copy_in_ms, gpu_ms, copy_out_ms;
     int steps, luma_jobs, chroma_jobs;
@@ -22,9 +24,9 @@ struct gpu_deblock_times {
 extern int gpu_deblock_test;
 
 /* Allocates for one picture size (up to 1920x1088) and makes FFmpeg record instead of filter. */
-/* gpu_edges: FFmpeg neither filters nor records (skip_loop_filter); it fills a GpuJobMb per macroblock
- * (ff_h264_gpujob_mode 8) and the GPU computes the edges from them. */
-bool gpu_deblock_open(int width, int height, bool gpu_edges = false);
+/* gpu_edges: FFmpeg neither filters nor records (skip_loop_filter); it fills a GpuJobMb per macroblock and the GPU computes the edges from them. */
+/* jobs: njobs zeroed jobs, one per picture in the CPU's or the GPU's hands; their memory is allocated here. */
+bool gpu_deblock_open(int width, int height, bool gpu_edges, GpuJob *jobs, int njobs);
 /* Test only: the GPU edge pass vs the recorded edge tables; returns the macroblocks that differ. */
 int gpu_deblock_check_edges(char *msg, size_t max, double *gpu_ms);
 /* FFmpeg filters on the CPU again. */
@@ -32,9 +34,6 @@ void gpu_deblock_close(void);
 /* Deblocks the picture FFmpeg decoded last, in place, once. Takes the device with gfx_begin(). False when no
  * new picture was decoded since the last call. */
 bool gpu_deblock_frame(struct gpu_deblock_times *t);
-/* The motion vector edge masks of a B picture (full decoding), on FFmpeg's slice threads. Before
- * gpu_deblock_frame, once the slices are parsed. */
-void gpu_deblock_masks(void);
 /* Hash of the recorded edges (test only). */
 uint32_t gpu_deblock_hash(void);
 int gpu_deblock_mb_hashes(uint32_t *out, int max);
@@ -42,10 +41,10 @@ size_t gpu_deblock_copy_tables(void *dst, size_t max);
 /* GPU motion compensation and intra prediction in the gpu_edges mode (test so far): mem = the GPU IDCT's residual (gpu_idct.h), whose
  * pass must have run for the picture before gpu_deblock_frame; NULL = off. Call after gpu_deblock_open. */
 void gpu_deblock_set_residual(const void *mem, unsigned bytes);
-/* Full GPU decoding: FFmpeg only parses (gpujob mode 2 | 8); no pixels are copied in or out, MC and intra build
+/* Full GPU decoding: FFmpeg only parses; no pixels are copied in or out, MC and intra build
  * every macroblock (needs the residual set). */
 void gpu_deblock_set_full(bool full);
-/* Early mode (full decoding): each slice's IDCT and MC run on the GPU when the slice is parsed (the slice hook);
+/* Early mode (full decoding; else the slice hook only builds the lists): each slice's IDCT and MC run on the GPU when the slice is parsed (the slice hook);
  * gpu_deblock_frame then runs the edges, the intra blocks and the deblocking. */
 void gpu_deblock_set_early(bool early);
 /* Early mode: waits until the feeder thread has sent every parsed slice to the GPU (call before gpu_idct_begin and
@@ -55,17 +54,21 @@ void gpu_deblock_sync(void);
 bool gpu_deblock_planes(int set, uint8_t *planes[3], int pitch[3], void *tex[3]);
 /* Drops the CPU's cached lines of plane set `set` before the CPU reads it. */
 void gpu_deblock_invalidate_planes(int set);
-/* Full GPU decoding: before each picture's parse, switch to the other set of CPU-written inputs (waits only if
- * the GPU still reads it). gpu_deblock_wait: until the last picture's GPU work is done (before CPU reads). */
-void gpu_deblock_begin_picture(void);
-/* Parse-only mode: the plane set of the picture to show (FFmpeg's output order, ff_h264_gpujob_out_set). */
+/* Before the parse writes job k: waits if the GPU still reads it, sets its keep mask. */
+void gpu_deblock_begin(int k);
+/* Frame threads, after the parse of job k: finishes its lists (on the thread that parsed). */
+void gpu_deblock_parsed(int k);
+/* Job k is the one the passes build next. */
+void gpu_deblock_select(int k);
+/* Until the last picture's GPU work is done (before CPU reads). */
+void gpu_deblock_wait(void);
+/* Parse-only mode: the plane set of the picture to show (FFmpeg's output order, GpuJob.out_set). */
 void gpu_deblock_show(int set);
 /* The app holds (delta 1) or releases (-1) plane set `set`: a held set is not reused. -1 when 4 sets are already
  * held or the set is not held. */
 int gpu_deblock_hold(int set, int delta);
 /* Takes back the last picture (bad: not shown, not a reference); the one before is shown again. */
 void gpu_deblock_drop_last(void);
-void gpu_deblock_wait(void);
 /* Forgets what was recorded (after a decode error). */
 void gpu_deblock_discard(void);
 

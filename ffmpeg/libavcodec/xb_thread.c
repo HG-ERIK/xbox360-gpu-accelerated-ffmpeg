@@ -40,6 +40,7 @@
 #include "thread.h"
 #include "libavutil/common.h"
 #include "../xbox/h264_parallel_diagnostic.h"
+#include "h264_gpujob.h"
 
 typedef int (action_func)(AVCodecContext *c, void *arg);
 typedef int (action_func2)(AVCodecContext *c, void *arg, int jobnr, int threadnr);
@@ -47,11 +48,10 @@ typedef int (action_func2)(AVCodecContext *c, void *arg, int jobnr, int threadnr
 /**
  * Xbox 360 hardware thread mapping.
  * The Xbox 360 Xenon CPU has 3 cores with 2 hardware threads each (6 total).
- * Thread 0 is typically used by the system, so we start at thread 1.
+ * The application's main thread is on 0, so 0 comes last. Never 5: a frame thread there at the highest
+ * priority stopped the whole program.
  */
-/* App workers 0..2 use HW1,2,4; worker 3 uses HW3.
- * Diagnostic worker 4 shares HW5 with presentation. */
-static const int xenon_worker_map[5] = {1, 2, 4, 3, 5};
+static const int xenon_worker_map[5] = {1, 2, 4, 3, 0};
 #define hw_thread(x) xenon_worker_map[(x) % 5]
 
 /* H264 slice threading seems to be buggy with more than 16 threads,
@@ -136,6 +136,7 @@ typedef struct PerThreadContext {
  * Context stored in the client AVCodecContext thread_opaque.
  */
 typedef struct FrameThreadContext {
+    AVCodecContext *user;          ///< The application's context.
     PerThreadContext *threads;     ///< The contexts for each thread.
     PerThreadContext *prev_thread; ///< The last thread submit_packet() was called on.
 
@@ -484,6 +485,7 @@ static int update_context_from_user(AVCodecContext *dst, AVCodecContext *src)
     dst->draw_horiz_band= src->draw_horiz_band;
     dst->get_buffer     = src->get_buffer;
     dst->release_buffer = src->release_buffer;
+    dst->get_format     = src->get_format;
 
     dst->opaque   = src->opaque;
     dst->debug    = src->debug;
@@ -594,8 +596,10 @@ static int submit_packet(PerThreadContext *p, AVPacket *avpkt)
      * and it calls back to the client here.
      */
 
-    if (!p->avctx->thread_safe_callbacks &&
-         p->avctx->get_buffer != avcodec_default_get_buffer) {
+    /* A get_format of the application's (the GPU decoder's) may change its context: wait for the setup as well. */
+    if ((!p->avctx->thread_safe_callbacks &&
+         p->avctx->get_buffer != avcodec_default_get_buffer) ||
+        p->avctx->get_format != avcodec_default_get_format) {
         while (p->state != STATE_SETUP_FINISHED && p->state != STATE_INPUT_READY) {
             pthread_mutex_lock(&p->progress_mutex);
             while (p->state == STATE_SETTING_UP)
@@ -663,6 +667,10 @@ int ff_thread_decode_frame(AVCodecContext *avctx,
                 pthread_cond_wait(&p->output_cond, &p->progress_mutex);
             pthread_mutex_unlock(&p->progress_mutex);
         }
+
+        if (ff_h264_gpujob_end && p->avpkt.size && avctx->codec_id == AV_CODEC_ID_H264)
+            p->result = ff_h264_gpujob_end(p->avctx, &p->frame, p->result, &p->got_frame);
+        p->avpkt.size = 0;              /* once per picture */
 
         *picture = p->frame;
         *got_picture_ptr = p->got_frame;
@@ -738,6 +746,16 @@ void ff_thread_finish_setup(AVCodecContext *avctx) {
     p->state = STATE_SETUP_FINISHED;
     pthread_cond_broadcast(&p->progress_cond);
     pthread_mutex_unlock(&p->progress_mutex);
+}
+
+AVCodecContext *ff_thread_user(AVCodecContext *avctx, int *index)
+{
+    PerThreadContext *p = avctx->thread_opaque;
+    *index = -1;
+    if (!(avctx->active_thread_type & FF_THREAD_FRAME))
+        return avctx;
+    *index = p - p->parent->threads;
+    return p->parent->user;
 }
 
 /// Waits for all threads to finish.
@@ -861,6 +879,7 @@ static int frame_thread_init(AVCodecContext *avctx)
     }
 
     avctx->thread_opaque = fctx = av_mallocz(sizeof(FrameThreadContext));
+    fctx->user = avctx;
 
     fctx->threads = av_mallocz(sizeof(PerThreadContext) * thread_count);
     pthread_mutex_init(&fctx->buffer_mutex, NULL);
@@ -925,7 +944,7 @@ static int frame_thread_init(AVCodecContext *avctx)
         hThread = pthread_getw32threadhandle_np(p->thread);
         SuspendThread(hThread);
         XSetThreadProcessor(hThread, hw_thread(i));
-        SetThreadPriority(hThread, THREAD_PRIORITY_HIGHEST);
+        SetThreadPriority(hThread, hw_thread(i) ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);   /* the application's main thread runs on 0 */
         ResumeThread(hThread);
     }
 
@@ -957,6 +976,7 @@ void ff_thread_flush(AVCodecContext *avctx)
         PerThreadContext *p = &fctx->threads[i];
         // Make sure decode flush calls with size=0 won't return old frames
         p->got_frame = 0;
+        p->avpkt.size = 0;
 
         release_delayed_buffers(p);
 

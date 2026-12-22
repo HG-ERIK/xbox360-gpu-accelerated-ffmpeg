@@ -166,39 +166,15 @@
 #include "shaders/dec_c8_m6.h"
 
 extern "C" {
-extern void *ff_h264_gpujob_mbs;    /* GpuJobMb (h264.h), 80 bytes per macroblock */
-void ff_h264_gpujob_tables(float out[104][4]);
+#include "libavcodec/h264_gpujob.h"
 extern void (*ff_h264_deblock_hook)(int kind, const uint8_t *pix, int alpha, int beta, const int8_t *tc);
 extern void (*ff_h264_deblock_mbaff)(int kind, const uint8_t *pix, int stride, int alpha, int beta, const int8_t *tc);
 extern uint8_t *ff_h264_deblock_plane[3];
 extern int ff_h264_deblock_linesize[2];
-extern int ff_h264_deblock_frames;
 extern BOOL D3D__NoExtraVerticesInEndExport;
-extern void (*ff_h264_gpujob_slice_hook)(int ctx, int first_mb, int mbs);
-extern int ff_h264_gpujob_sets;
-extern unsigned ff_h264_gpujob_keep;
-extern int ff_h264_gpujob_deblock;
-extern int ff_h264_gpujob_cur_set;
-extern uint8_t *ff_h264_gpujob_refs;
-extern uint8_t *ff_h264_gpujob_refidx;
-/* Per slice (index slice_num & 255): the plane set and the explicit weights of every reference (GPU decoder). */
-typedef struct GpuSliceRefs {
-    int8_t  set[2][32];
-    int16_t lw[2][32][2];               /* luma weight, offset */
-    int16_t cw[2][32][2][2];            /* chroma [plane] weight, offset */
-    uint8_t ldenom, cdenom, weight, wchroma;    /* log2 denominators, use_weight, use_weight_chroma */
-    uint8_t paff, fpar[2][32];          /* a field picture: the parity of each reference field (1 bottom) */
-} GpuSliceRefs;
-extern GpuSliceRefs ff_h264_gpujob_slices[256];
-extern uint8_t *ff_h264_gpujob_refidx1;
-extern int16_t *ff_h264_gpujob_mv1;
-extern int16_t ff_h264_gpujob_implicit[64][32][32];
-extern int16_t ff_h264_gpujob_implicitf[64][2][32][32];
-extern int ff_h264_gpujob_has_b;
-extern uint8_t *ff_h264_gpujob_field;
-extern int ff_h264_gpujob_mbaff;
-void ff_h264_gpujob_bmasks(uint8_t *out);
 }
+
+static GpuJob *g_job;               /* the picture the passes build (gpu_deblock_select) */
 
 namespace {
 
@@ -227,7 +203,7 @@ bool g_gpuEdges;
 /* GPU motion compensation (gpu_deblock_set_residual): P blocks are predicted from the out planes of the previous
  * picture (L8 textures), the residual of the GPU IDCT added, and written into the tiles over the copied-in pixels. */
 int g_mcl, g_mcc;                   /* job lists: luma 4x4 (16 bytes, by fraction class), chroma quadrants (32 bytes) */
-const int MAXSETS = 20;              /* output plane sets: 16 for the decoder, 4 the app may hold */
+const int MAXSETS = GJ_MAXSETS;     /* output plane sets */
 const int MAXHELD = 4;
 int g_held[MAXSETS];                /* the app's holds per set (gpu_deblock_hold) */
 unsigned g_heldMask;
@@ -235,13 +211,10 @@ const int MAXREF = 64;               /* MC reference slots: 0-31 frames; MBAFF f
 const int NK = 13;                  /* per reference slot: fraction class 0-5; sub-8x8 quadrants: 6 chroma, 7-12 luma */
 const int K1 = MAXREF * NK;         /* MC job groups: reference slot * NK + class, per kind: */
 const int MCK = 4 * K1 + 1;         /* list 0, list 1, bi first pass (list 0), bi second pass (list 1); [MCK - 1] */
-BYTE *g_refIdx, *g_refIdx1;         /* [macroblock][quadrant]: list 0 / 1 reference index (FFmpeg, CPU only) */
-short *g_mv1;                       /* [macroblock][16][2]: list 1 motion vectors (CPU only) */
 int g_bmask;                        /* 4 bytes per macroblock after the reference sets: B strengths (bmasks) */
 bool g_useMask;                     /* this picture's edges take the motion strengths from g_bmask */
 IDirect3DVertexDeclaration9 *g_biDecl;
 IDirect3DVertexShader9 *g_biVs[14], *g_biVsF[14];      /* F: the MBAFF variants (field macroblocks) */
-int g_mcCount[MCK], g_mcFirst[MCK];
 int g_refs;                         /* 4 bytes per macroblock after the records: each quadrant's reference set */
 const void *g_resMem;
 bool g_full;                        /* parse-only FFmpeg: no copy in or out, the GPU builds every macroblock */
@@ -250,7 +223,7 @@ IDirect3DVertexBuffer9 g_resVb;
 IDirect3DVertexDeclaration9 *g_mcDecl;
 IDirect3DVertexShader9 *g_mcVs[14], *g_mcVsF[14];  /* luma classes 0-5, chroma, sub-8x8 chroma, luma classes */
 /* Output plane sets (detile target, read by later pictures' MC and by the display). Parse-only mode: FFmpeg gives
- * each picture a set no reference uses (ff_h264_gpujob_cur_set); else three in turn, the previous one the reference.
+ * each picture a set no reference uses (GpuJob.cur_set); else three in turn, the previous one the reference.
  * g_last: the newest finished picture (shown), g_prev: the one before. */
 int g_set[MAXSETS], g_nsets, g_setSize, g_cur, g_last = -1, g_prev = -1;
 IDirect3DTexture9 g_setTex[MAXSETS][3];
@@ -260,13 +233,25 @@ BYTE *g_snap;                       /* test bit 2: tiles after the copy in (= FF
  * I8x8 blocks by mode, 19-25 chroma 8x8 blocks by mode, 26-37 I4x4 4x4 blocks by mode (FFmpeg's mode numbers). */
 const int IN_SHADERS = 38;
 int g_inj;                          /* job list (16 bytes per job, sorted by level and shader) */
-int *g_cell;                        /* levels: luma 4x4 cells [mbh * 4][mbw * 4], then chroma per macroblock */
-int *g_inCount;                     /* [level][shader] */
-int g_inLevels, g_inMax;
-int g_inNeed[256 + 90];             /* per deblock wave w: the last intra level in macroblocks with x + y <= w + 2 */
-struct InJob { int key; short j[4]; } *g_inTmp;
-short g_mbLevel[256 * 90];           /* per macroblock: its last intra level (0: inter) */
-BYTE *g_field;                      /* per macroblock: 1 = field macroblock (MBAFF), written by the parse */
+struct InJob { int key; short j[4]; };
+/* What the CPU builds from one GpuJob's records: the MC and intra job lists, a range of macroblocks per slice. */
+const int MAXRANGES = 256;
+struct Build {
+    GpuJob *job;
+    short *mcl, *mcc, *inj;             /* the lists in GPU memory (g_mcl, g_mcc, g_inj) */
+    short *key;                         /* [macroblock][quadrant][2]: MC job groups */
+    int *cell;                          /* intra levels: luma 4x4 cells [mbh * 4][mbw * 4], then chroma per macroblock */
+    InJob *inTmp;                       /* 18 per macroblock, unsorted */
+    short *mbLevel;                     /* per macroblock: its last intra level (0: inter) */
+    int *inCount, inCountSize;          /* [level][shader] */
+    int inLevels;
+    int inNeed[256 + 90];               /* per deblock wave w: the last intra level in macroblocks with x + y <= w + 2 */
+    int range[MAXRANGES][4];            /* first macroblock, macroblocks, intra jobs, their last level */
+    int *mc[MAXRANGES];                 /* frame threads: McJobsRange's cnt and fst of each range */
+    volatile long nRanges, bad, mcBad;  /* unsupported macroblocks; of them sub-8x8 motion */
+    bool parsed;                        /* gpu_deblock_parsed built everything */
+    int inJobs;
+} g_build[GJ_MAXJOBS], *g_b;            /* g_b: g_job's */
 int *g_rowL, *g_rowC;               /* MBAFF intra levels per picture row (IntraRange) */
 IDirect3DVertexDeclaration9 *g_inDecl;
 IDirect3DVertexShader9 *g_inVs[IN_SHADERS], *g_inVsF[IN_SHADERS];
@@ -274,10 +259,11 @@ IDirect3DVertexShader9 *g_inVs[IN_SHADERS], *g_inVsF[IN_SHADERS];
 int gpu_deblock_test;
 namespace {
 int g_rec;
-/* CPU-written GPU inputs (records, MC and intra job lists: g_rec .. g_inEnd) exist twice: picture N+1 is parsed
- * into one set while the GPU still reads picture N's from the other (gpu_deblock_begin_picture). */
-int g_rec0, g_refs0, g_bmask0, g_mcl0, g_mcc0, g_inj0, g_recOff[2], g_bufSet;
-DWORD g_setFence[2];
+/* The CPU-written GPU inputs exist several times: the CPU writes one while the GPU still
+ * reads those of the pictures before (a job's records and lists: g_rec .. g_inEnd). */
+GpuJob *g_jobs;
+int g_njobs, g_rec0, g_refs0, g_bmask0, g_mcl0, g_mcc0, g_inj0, g_recOff[GJ_MAXJOBS];
+DWORD g_recFence[GJ_MAXJOBS], g_lastFence;
 float g_tables[104][4];
 GPU_MEMEXPORT_STREAM_CONSTANT g_sc;
 /* The plane sets live in their own memory (g_pmem; offsets g_set, g_plane... count from it): an export reaches 32 MB,
@@ -286,7 +272,6 @@ BYTE *g_pmem;
 GPU_MEMEXPORT_STREAM_CONSTANT g_scSet[MAXSETS];
 int g_inEnd;                        /* end of the CPU-written inputs in g_mem (the second input set follows) */
 LARGE_INTEGER g_freq;
-int g_done;                         /* ff_h264_deblock_frames already deblocked */
 
 double Ms(LARGE_INTEGER a, LARGE_INTEGER b) { return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_freq.QuadPart; }
 LARGE_INTEGER Now() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t; }
@@ -454,7 +439,7 @@ void MbaffHook(int kind, const uint8_t *pix, int stride, int alpha, int beta, co
     if (s == 1) {
         my = y / sz;
         e = (y & (sz - 1)) >> 2;
-    } else if (g_field[2 * pr * g_mbw + mx]) {
+    } else if (g_job->field[2 * pr * g_mbw + mx]) {
         my = 2 * pr + (r & 1);
         e = r >> 3;
     } else {
@@ -500,7 +485,7 @@ int MbaffBuild(bool fill)
                     EMIT(1, j);
                 }
             for (int b = 0; b < 2; b++) {
-                const int my = 2 * py + b, mb = my * g_mbw + mx, fld = g_field[mb];
+                const int my = 2 * py + b, mb = my * g_mbw + mx, fld = g_job->field[mb];
                 const MbE *m = &g_mhl[mb * 6];
                 for (int e = 4; e < 6 && !b && !fld; e++)
                     for (int g = 0; g < 4; g++)
@@ -666,11 +651,11 @@ void IntraLevel(D3DDevice *d, int L, int *first);
  * wave that needs it (g_inNeed) is later; level L's blocks are then on diagonals the step neither reads nor writes. */
 int StepsFixed(D3DDevice *d, bool intra)
 {
-    int level = 1, ifirst = 0, levels = intra ? g_inLevels : 0, alone = 0;
+    int level = 1, ifirst = 0, levels = intra ? g_b->inLevels : 0, alone = 0;
     for (int s = 0; s < g_steps; s++) {
         int w = s >> 1, y0 = w - g_mbw + 1 > 0 ? w - g_mbw + 1 : 0, y1 = w < g_mbh - 1 ? w : g_mbh - 1, n = (y1 - y0 + 1) * 4;
         int first = s * g_stepJobs + y0 * 4;
-        for (; level <= levels && level <= g_inNeed[w]; level++) {     /* levels this wave waits for */
+        for (; level <= levels && level <= g_b->inNeed[w]; level++) {     /* levels this wave waits for */
             d->BeginExport(0, &g_vb, D3DBEGINEXPORT_VERTEXSHADER);
             IntraLevel(d, level, &ifirst);
             d->EndExport(0, &g_vb, 0);
@@ -736,20 +721,20 @@ int McClass(const short *mv)
  * class. A quadrant with sub-8x8 partitions: four jobs in a row for the chroma (group 6) and one per 4x4 block for
  * the luma, by the block's class (groups 7-12); .w + 512 x block. Returns the luma items; *bad counts quadrants the
  * GPU path cannot build. */
-int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad);
+int McJobsRange(Build *B, int first, int n, int base, int *cnt, int *fst, int *bad);
 
 /* Bi-prediction weights of plane p (0 luma, 1 Cb, 2 Cr) for the second pass, FFmpeg's biweight_h264_pixels:
  * (w0, w1, ((o + 1) | 1) << d, 2^(d + 1)); implicit: d 5, w1 = 64 - w0; none: the average. r0, r1: MC slots;
  * par: an MBAFF field macroblock's parity (its implicit weights are per field), else -1. */
-void BiWeights(const GpuSliceRefs *t, int r0, int r1, int p, int slice, int par, short *out)
+void BiWeights(const Build *B, const GpuSliceRefs *t, int r0, int r1, int p, int slice, int par, short *out)
 {
     int w0 = 1, w1 = 1, o = 0, dn = 0;
     if (t && t->weight == 2) {
-        w0 = par < 0 ? ff_h264_gpujob_implicit[slice & 63][r0][r1] : ff_h264_gpujob_implicitf[slice & 63][par][r0 - 32][r1 - 32];
+        w0 = par < 0 ? B->job->implicit[slice & 63][r0][r1] : B->job->implicitf[slice & 63][par][r0 - 32][r1 - 32];
         w1 = 64 - w0;
         dn = 5;
     } else if (t && t->weight == 1 && par >= 0) {
-        BiWeights(t, (r0 - 32) >> 1, (r1 - 32) >> 1, p, slice, -1, out);     /* a field takes its frame's weights */
+        BiWeights(B, t, (r0 - 32) >> 1, (r1 - 32) >> 1, p, slice, -1, out);     /* a field takes its frame's weights */
         return;
     } else if (t && t->weight == 1) {
         dn = p ? t->cdenom : t->ldenom;
@@ -771,31 +756,26 @@ static inline int FSlot(const GpuSliceRefs *t, int l, int r, int f, int par)
     return 32 + 2 * f + (t && t->paff ? t->fpar[l][r] : (r & 1) ^ par);
 }
 
-int McJobs(int *bad)
-{
-    return McJobsRange(0, g_mbs, 0, g_mcCount, g_mcFirst, bad);
-}
-
 /* The jobs of macroblocks first .. first + n - 1, at job base of the list; cnt / fst: per class count and first
  * job (from base), [6] all. */
 /* McJobsRange for ranges whose quadrants all have one vector (the code before sub-8x8, kept for its speed);
  * -1 at the first sub-8x8 quadrant. */
-static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
+static int McJobsOne(Build *B, int first, int n, int base, int *cnt, int *fst, int *bad)
 {
-    const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
-    const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
-    static short key[256 * 90 * 8];
+    const Rec *rec = (const Rec *)B->job->mbs;
+    const GpuSliceRefs *tab = g_full ? &B->job->slices[rec[first].slice & 255] : NULL;
+    short *const key = B->key;
     int nbad = 0;
     memset(cnt, 0, MCK * sizeof(int));
-    const bool mbaff = ff_h264_gpujob_mbaff && g_field;
+    const bool mbaff = B->job->mbaff;
     for (int mb = first; mb < first + n; mb++) {
         if (!(mb & 1)) __dcbt(256, &rec[mb]);
         if (rec[mb].intra)
             continue;
-        const int fld = mbaff ? g_field[mb] : 0, par = (mb / g_mbw) & 1;
+        const int fld = mbaff ? B->job->field[mb] : 0, par = (mb / g_mbw) & 1;
         for (int q = 0; q < 4; q++) {
             int b = (q >> 1) * 8 + (q & 1) * 2;
-            int r0 = tab ? g_refIdx[mb * 4 + q] : 0, r1 = tab ? g_refIdx1[mb * 4 + q] : 255;
+            int r0 = tab ? B->job->refidx[mb * 4 + q] : 0, r1 = tab ? B->job->refidx1[mb * 4 + q] : 255;
             bool u0 = r0 != 255, u1 = r1 != 255;
             /* a field macroblock's index counts fields: frame index >> 1, the same parity first */
             int f0 = fld && u0 ? FIdx(tab, r0) : r0, f1 = fld && u1 ? FIdx(tab, r1) : r1;
@@ -808,7 +788,7 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
                 if (u0) r0 = FSlot(tab, 0, r0, f0, par);
                 if (u1) r1 = FSlot(tab, 1, r1, f1, par);
             }
-            const short *m1 = g_mv1 + (mb * 16 + b) * 2;
+            const short *m1 = B->job->mv1 + (mb * 16 + b) * 2;
             if (u0) {
                 int v = *(const int *)rec[mb].mv[b];
                 if (*(const int *)rec[mb].mv[b + 1] != v || *(const int *)rec[mb].mv[b + 4] != v ||
@@ -840,8 +820,8 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
     }
     cnt[MCK - 1] = total;
     fst[MCK - 1] = 0;
-    short *L = (short *)(g_mem + g_mcl * 4) + base * 32;
-    short *BL = (short *)(g_mem + g_mcc * 4) + base * 32;
+    short *L = B->mcl + base * 32;
+    short *BL = B->mcc + base * 32;
     int w[MCK] = { 0 };                 /* write positions; two threads feed slices at once */
     memcpy(w, fst, sizeof(int) * (MCK - 1));
     for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + n;
@@ -854,8 +834,8 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
             int b = (q >> 1) * 8 + (q & 1) * 2;
             int k0 = key[mb * 8 + q * 2], k1 = key[mb * 8 + q * 2 + 1];
             int flags = q + 4 * ((c0 >> (4 * q)) & 15) + 64 * ((c1 >> q) & 1) + 128 * ((c1 >> (4 + q)) & 1);
-            const short *mv = k0 >= K1 && k0 < 2 * K1 ? g_mv1 + (mb * 16 + b) * 2 : r->mv[b];
-            const int fld = mbaff ? g_field[mb] : 0, y0 = fld ? (my >> 1) * 16 : my * 16;  /* field: field rows */
+            const short *mv = k0 >= K1 && k0 < 2 * K1 ? B->job->mv1 + (mb * 16 + b) * 2 : r->mv[b];
+            const int fld = mbaff ? B->job->field[mb] : 0, y0 = fld ? (my >> 1) * 16 : my * 16;  /* field: field rows */
             short *j = L + 4 * w[k0]++;
             j[0] = (short)((mx * 16 + (q & 1) * 8) * 4 + mv[0]);
             j[1] = (short)((y0 + (q >> 1) * 8) * 4 + mv[1]);
@@ -863,7 +843,7 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
             j[3] = (short)((k1 >= 0 ? q : flags) + 256 * fld);  /* first pass of a bi-prediction: no residual */
             if (k1 < 0)
                 continue;
-            const short *m1 = g_mv1 + (mb * 16 + b) * 2;
+            const short *m1 = B->job->mv1 + (mb * 16 + b) * 2;
             int r0 = (k0 - 2 * K1) / NK, r1 = (k1 - 3 * K1) / NK;
             short *jb = BL + 16 * w[k1]++;
             jb[0] = (short)((mx * 16 + (q & 1) * 8) * 4 + m1[0]);
@@ -871,7 +851,7 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
             jb[2] = (short)mb;
             jb[3] = (short)(flags + 256 * fld);
             for (int p = 0; p < 3; p++)
-                BiWeights(tab, r0, r1, p, rec[mb].slice, fld ? my & 1 : -1, jb + 4 + 4 * p);
+                BiWeights(B, tab, r0, r1, p, rec[mb].slice, fld ? my & 1 : -1, jb + 4 + 4 * p);
         }
     }
     *bad += nbad;
@@ -882,25 +862,25 @@ static int McJobsOne(int first, int n, int base, int *cnt, int *fst, int *bad)
     return total * 4;
 }
 
-int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
+int McJobsRange(Build *B, int first, int n, int base, int *cnt, int *fst, int *bad)
 {
-    const int one = McJobsOne(first, n, base, cnt, fst, bad);
+    const int one = McJobsOne(B, first, n, base, cnt, fst, bad);
     if (one >= 0)
         return one;
-    const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
-    const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[rec[first].slice & 255] : NULL;
-    static short key[256 * 90 * 8];
+    const Rec *rec = (const Rec *)B->job->mbs;
+    const GpuSliceRefs *tab = g_full ? &B->job->slices[rec[first].slice & 255] : NULL;
+    short *const key = B->key;
     int nbad = 0;
     memset(cnt, 0, MCK * sizeof(int));
-    const bool mbaff = ff_h264_gpujob_mbaff && g_field;
+    const bool mbaff = B->job->mbaff;
     for (int mb = first; mb < first + n; mb++) {
         if (!(mb & 1)) __dcbt(256, &rec[mb]);
         if (rec[mb].intra)
             continue;
-        const int fld = mbaff ? g_field[mb] : 0, par = (mb / g_mbw) & 1;
+        const int fld = mbaff ? B->job->field[mb] : 0, par = (mb / g_mbw) & 1;
         for (int q = 0; q < 4; q++) {
             int b = (q >> 1) * 8 + (q & 1) * 2;
-            int r0 = tab ? g_refIdx[mb * 4 + q] : 0, r1 = tab ? g_refIdx1[mb * 4 + q] : 255;
+            int r0 = tab ? B->job->refidx[mb * 4 + q] : 0, r1 = tab ? B->job->refidx1[mb * 4 + q] : 255;
             bool u0 = r0 != 255, u1 = r1 != 255;
             /* a field macroblock's index counts fields: frame index >> 1, the same parity first */
             int f0 = fld && u0 ? FIdx(tab, r0) : r0, f1 = fld && u1 ? FIdx(tab, r1) : r1;
@@ -913,7 +893,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
                 if (u0) r0 = FSlot(tab, 0, r0, f0, par);
                 if (u1) r1 = FSlot(tab, 1, r1, f1, par);
             }
-            const short *m1 = g_mv1 + (mb * 16 + b) * 2;
+            const short *m1 = B->job->mv1 + (mb * 16 + b) * 2;
             bool sub = false;
             if (u0) {
                 int v = *(const int *)rec[mb].mv[b];
@@ -937,9 +917,9 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
             const bool l1 = !u0;        /* the vectors of the first pass's list */
             for (int sb = 0; sb < 4; sb++) {
                 const int bs = b + (sb & 1) + 4 * (sb >> 1);
-                cnt[k0 + 1 + McClass(l1 ? g_mv1 + (mb * 16 + bs) * 2 : rec[mb].mv[bs])]++;
+                cnt[k0 + 1 + McClass(l1 ? B->job->mv1 + (mb * 16 + bs) * 2 : rec[mb].mv[bs])]++;
                 if (k1 >= 0)
-                    cnt[k1 + 1 + McClass(g_mv1 + (mb * 16 + bs) * 2)]++;
+                    cnt[k1 + 1 + McClass(B->job->mv1 + (mb * 16 + bs) * 2)]++;
             }
             cnt[k0] += 4;
             if (k1 >= 0) cnt[k1] += 4;
@@ -961,8 +941,8 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
         memset(cnt, 0, MCK * sizeof(int));
         return 0;
     }
-    short *L = (short *)(g_mem + g_mcl * 4) + base * 32;        /* up to 8 jobs per quadrant */
-    short *BL = (short *)(g_mem + g_mcc * 4) + base * 32;
+    short *L = B->mcl + base * 32;        /* up to 8 jobs per quadrant */
+    short *BL = B->mcc + base * 32;
     int w[MCK] = { 0 };                 /* write positions; two threads feed slices at once */
     memcpy(w, fst, sizeof(int) * (MCK - 1));
     for (int mb = first, mx = first % g_mbw, my = first / g_mbw; mb < first + n;
@@ -976,12 +956,12 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
             int k0 = key[mb * 8 + q * 2], k1 = key[mb * 8 + q * 2 + 1];
             int flags = q + 4 * ((c0 >> (4 * q)) & 15) + 64 * ((c1 >> q) & 1) + 128 * ((c1 >> (4 + q)) & 1);
             const bool l1 = k0 >= K1 && k0 < 2 * K1, sub = k0 % NK == 6;
-            const int fld = mbaff ? g_field[mb] : 0, y0 = fld ? (my >> 1) * 16 : my * 16;  /* field: field rows */
+            const int fld = mbaff ? B->job->field[mb] : 0, y0 = fld ? (my >> 1) * 16 : my * 16;  /* field: field rows */
             /* sub-8x8: each 4x4 block with its own vector, twice: the chroma group (in a row), the luma by class */
             for (int sb = 0; sb < (sub ? 8 : 1); sb++) {
                 const int bs = b + (sb & 1) + 4 * ((sb >> 1) & 1), ox = (q & 1) * 8 + (sb & 1) * 4;
                 const int oy = (q >> 1) * 8 + ((sb >> 1) & 1) * 4, pos = sub ? 512 * (sb & 3) : 0;
-                const short *mv = l1 ? g_mv1 + (mb * 16 + bs) * 2 : r->mv[bs];
+                const short *mv = l1 ? B->job->mv1 + (mb * 16 + bs) * 2 : r->mv[bs];
                 const int ka = sb < 4 ? k0 : k0 + 1 + McClass(mv);
                 short *j = L + 4 * w[ka]++;
                 j[0] = (short)((mx * 16 + ox) * 4 + mv[0]);
@@ -990,7 +970,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
                 j[3] = (short)((k1 >= 0 ? q : flags) + 256 * fld + pos);  /* bi first pass: no residual */
                 if (k1 < 0)
                     continue;
-                const short *m1 = g_mv1 + (mb * 16 + bs) * 2;
+                const short *m1 = B->job->mv1 + (mb * 16 + bs) * 2;
                 int r0 = (k0 - 2 * K1) / NK, r1 = (k1 - 3 * K1) / NK;
                 short *jb = BL + 16 * w[sb < 4 ? k1 : k1 + 1 + McClass(m1)]++;
                 jb[0] = (short)((mx * 16 + ox) * 4 + m1[0]);
@@ -998,7 +978,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
                 jb[2] = (short)mb;
                 jb[3] = (short)(flags + 256 * fld + pos);
                 for (int p = 0; p < 3; p++)
-                    BiWeights(tab, r0, r1, p, rec[mb].slice, fld ? my & 1 : -1, jb + 4 + 4 * p);
+                    BiWeights(B, tab, r0, r1, p, rec[mb].slice, fld ? my & 1 : -1, jb + 4 + 4 * p);
             }
         }
     }
@@ -1014,7 +994,7 @@ int McJobsRange(int first, int n, int base, int *cnt, int *fst, int *bad)
 }
 
 /* edges: the edge pass shares the export (it reads only the records and writes only the edge jobs). */
-void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCount, const int *fst = g_mcFirst)
+void Mc(D3DDevice *d, bool edges, int base, const int *cnt, const int *fst)
 {
     d->InvalidateGpuCache((void *)g_resMem, g_resBytes, 0);
     d->SetVertexDeclaration(g_mcDecl);
@@ -1039,10 +1019,10 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
     /* parse-only mode: the slice's references (plane set, explicit weights); else the previous picture, unweighted.
      * Groups: list 0, list 1, first pass of bi-prediction (list 0, unweighted, no residual), then after a sync the
      * second pass (list 1, combined with the first from the tiles). */
-    const GpuSliceRefs *tab = g_full ? &ff_h264_gpujob_slices[((const Rec *)(g_mem + g_rec * 4))[base / 4].slice & 255]
+    const GpuSliceRefs *tab = g_full ? &g_job->slices[((const Rec *)(g_mem + g_rec * 4))[base / 4].slice & 255]
                                      : NULL;
-    IDirect3DVertexShader9 *const *mcv = ff_h264_gpujob_mbaff ? g_mcVsF : g_mcVs;
-    IDirect3DVertexShader9 *const *biv = ff_h264_gpujob_mbaff ? g_biVsF : g_biVs;
+    IDirect3DVertexShader9 *const *mcv = g_job->mbaff ? g_mcVsF : g_mcVs;
+    IDirect3DVertexShader9 *const *biv = g_job->mbaff ? g_biVsF : g_biVs;
     for (int g = 0; g < 4; g++) {
         int list = g == 1 || g == 3, any = 0;
         for (int k = g * K1; k < (g + 1) * K1; k++)
@@ -1122,8 +1102,8 @@ void Mc(D3DDevice *d, bool edges = false, int base = 0, const int *cnt = g_mcCou
 }
 
 /* Intra job lists from FFmpeg's records. Returns the jobs; *bad counts unsupported macroblocks (I4x4, PCM, modes). */
-/* Intra jobs of macroblocks first .. first + mbs - 1 into g_inTmp from first * 18 (unsorted), each macroblock's
- * last level into g_mbLevel. Neighbours before first are in other slices. Returns the jobs; *maxLevel: the last. */
+/* Intra jobs of macroblocks first .. first + mbs - 1 into inTmp from first * 18 (unsorted), each macroblock's
+ * last level into mbLevel. Neighbours before first are in other slices. Returns the jobs; *maxLevel: the last. */
 /* MBAFF intra levels: the highest level in n rows (from picture row y, step rs) of 4-pixel column cx (luma) or
  * macroblock column x (chroma), 0 outside the picture or the slice. A pair is in one slice. */
 int RowDep(const Rec *rec, int cx, int y, int n, int rs, int first, int sl)
@@ -1152,15 +1132,15 @@ int RowDepC(const Rec *rec, int x, int y, int n, int rs, int first, int sl)
     return m;
 }
 
-int IntraRange(int first, int mbs, int *bad, int *maxLevel)
+int IntraRange(Build *B, int first, int mbs, int *bad, int *maxLevel)
 {
-    const Rec *rec = (const Rec *)(g_mem + g_rec * 4);
+    const Rec *rec = (const Rec *)B->job->mbs;
     int w4 = g_mbw * 4, n = first * 18, maxL = 0, nbad = 0;
-    int *cell = g_cell, *cl = g_cell + w4 * g_mbh * 4;
+    int *cell = B->cell, *cl = B->cell + w4 * g_mbh * 4;
     /* MBAFF: macroblock pairs in decode order (top, bottom). A field macroblock's rows are every second row of the
      * pair, so the levels go by picture row (g_rowL: luma row x 4-pixel column, g_rowC: chroma row x macroblock):
      * a block depends on the rows it reads, its own rows to the left and the row above its view. */
-    const bool mbaff = ff_h264_gpujob_mbaff && g_field;
+    const bool mbaff = B->job->mbaff;
     if (mbaff && (first % (2 * g_mbw) || mbs % (2 * g_mbw))) {
         *bad += 1;
         *maxLevel = 0;
@@ -1172,11 +1152,11 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             int p = k >> 1;
             mb = first + ((p / g_mbw) * 2 + (k & 1)) * g_mbw + p % g_mbw;
         }
-        const int mx = mb % g_mbw, my = mb / g_mbw, fld = mbaff ? g_field[mb] : 0;
+        const int mx = mb % g_mbw, my = mb / g_mbw, fld = mbaff ? B->job->field[mb] : 0;
         const Rec *r = &rec[mb];
         if (r->intra == 2) {                    /* a field picture: the other field's macroblock */
             cl[mb] = 0;
-            g_mbLevel[mb] = 0;
+            B->mbLevel[mb] = 0;
             continue;
         }
         int cx0 = mx * 4, cy0 = my * 4;
@@ -1192,7 +1172,7 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
                 g_rowC[VC(v) * g_mbw + mx] = 0;
         }
         cl[mb] = 0;
-        g_mbLevel[mb] = 0;
+        B->mbLevel[mb] = 0;
         if (!r->intra)
             continue;
         int n0 = n;
@@ -1216,9 +1196,9 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
             for (int i = 0; i < 16; i++) cell[(cy0 + (i >> 2)) * w4 + cx0 + (i & 3)] = L;
             for (int i = 0; i < 16; i++) SETROWS(cx0 + (i & 3), cy0 + (i >> 2), L);
             for (int b = 0; b < 16; b++, n++) {
-                g_inTmp[n].key = L * IN_SHADERS + q[1];
+                B->inTmp[n].key = L * IN_SHADERS + q[1];
                 short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)(4 * fld) };
-                memcpy(g_inTmp[n].j, j, sizeof(j));
+                memcpy(B->inTmp[n].j, j, sizeof(j));
             }
             if (L > maxL) maxL = L;
         } else if (q[0] == 2 && q[3] <= 11 && q[4] <= 11 && q[5] <= 11 && q[6] <= 11) {
@@ -1231,10 +1211,10 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
                 L++;
                 for (int i = 0; i < 4; i++) cell[(cy + (i >> 1)) * w4 + cx + (i & 1)] = L;
                 for (int i = 0; i < 4; i++) SETROWS(cx + (i & 1), cy + (i >> 1), L);
-                g_inTmp[n].key = L * IN_SHADERS + 7 + q[3 + b];
+                B->inTmp[n].key = L * IN_SHADERS + 7 + q[3 + b];
                 short j[4] = { (short)mb, (short)b, (short)((r->coded[0] >> (4 * b)) & 15),
                                (short)((htl ? 1 : 0) + (htr ? 2 : 0) + 4 * fld) };
-                memcpy(g_inTmp[n].j, j, sizeof(j));
+                memcpy(B->inTmp[n].j, j, sizeof(j));
                 if (L > maxL) maxL = L;
             }
         } else if (q[0] == 3) {
@@ -1252,9 +1232,9 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
                 for (int i = 0; i < (htr ? 2 : 1); i++) DEP(cx + i, cy - 1);
                 cell[cy * w4 + cx] = ++L;
                 SETROWS(cx, cy, L);
-                g_inTmp[n].key = L * IN_SHADERS + 26 + q[12 + b];
+                B->inTmp[n].key = L * IN_SHADERS + 26 + q[12 + b];
                 short j[4] = { (short)mb, (short)(b + 32 * ((r->coded[0] >> b) & 1)), 0, (short)((htr ? 1 : 0) + 4 * fld) };
-                memcpy(g_inTmp[n].j, j, sizeof(j));
+                memcpy(B->inTmp[n].j, j, sizeof(j));
                 if (L > maxL) maxL = L;
             }
         } else {
@@ -1285,12 +1265,12 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
                 g_rowC[VC(i) * g_mbw + mx] = L;
         if (L > maxL) maxL = L;
         for (int p = 0; p < 2; p++, n++) {
-            g_inTmp[n].key = L * IN_SHADERS + 19 + q[2];
+            B->inTmp[n].key = L * IN_SHADERS + 19 + q[2];
             short j[4] = { (short)mb, (short)p, (short)((r->coded[1] >> (4 * p)) & 15), (short)(4 * fld) };
-            memcpy(g_inTmp[n].j, j, sizeof(j));
+            memcpy(B->inTmp[n].j, j, sizeof(j));
         }
         for (int i = n0; i < n; i++)            /* the macroblock's last level */
-            if (g_inTmp[i].key / IN_SHADERS > g_mbLevel[mb]) g_mbLevel[mb] = (short)(g_inTmp[i].key / IN_SHADERS);
+            if (B->inTmp[i].key / IN_SHADERS > B->mbLevel[mb]) B->mbLevel[mb] = (short)(B->inTmp[i].key / IN_SHADERS);
     }
 #undef VY
 #undef VC
@@ -1301,43 +1281,65 @@ int IntraRange(int first, int mbs, int *bad, int *maxLevel)
 
 /* Sorts the ranges' jobs (ranges[i]: first macroblock, macroblocks, jobs; by first) by level and shader into the
  * job list; each deblock wave's need from the macroblocks' levels. */
-int IntraSort(const int (*ranges)[3], int count, int maxL)
+int IntraSort(Build *B, const int (*ranges)[4], int count, int maxL)
 {
     int waves = g_mbw + g_mbh - 1;
-    memset(g_inNeed, 0, sizeof(g_inNeed));
+    memset(B->inNeed, 0, sizeof(B->inNeed));
     for (int mb = 0, mx = 0, my = 0; mb < g_mbs; mb++, mx = mx + 1 == g_mbw ? (my++, 0) : mx + 1)
-        if (g_mbLevel[mb] > g_inNeed[mx + my]) g_inNeed[mx + my] = g_mbLevel[mb];
+        if (B->mbLevel[mb] > B->inNeed[mx + my]) B->inNeed[mx + my] = B->mbLevel[mb];
     for (int w = 0, m = 0; w < waves; w++) {    /* wave w modifies diagonals w - 1 and w, which intra blocks up to
                                                    diagonal w + 2 read unfiltered: they must be done before it */
-        for (int k = w ? w + 2 : 0; k <= w + 2 && k < waves; k++) if (g_inNeed[k] > m) m = g_inNeed[k];
-        g_inNeed[w] = m;
+        for (int k = w ? w + 2 : 0; k <= w + 2 && k < waves; k++) if (B->inNeed[k] > m) m = B->inNeed[k];
+        B->inNeed[w] = m;
     }
     int keys = (maxL + 1) * IN_SHADERS, n = 0;
-    memset(g_inCount, 0, keys * sizeof(int));
+    if (B->inCountSize < keys) {        /* the counts, then the write positions */
+        free(B->inCount);
+        B->inCount = (int *)malloc(2 * keys * sizeof(int));
+        B->inCountSize = B->inCount ? keys : 0;
+    }
+    if (!B->inCount) {
+        B->inLevels = 0;
+        return 0;
+    }
+    int *at = B->inCount + keys;
+    memset(B->inCount, 0, keys * sizeof(int));
     for (int r = 0; r < count; r++)
         for (int i = ranges[r][0] * 18; i < ranges[r][0] * 18 + ranges[r][2]; i++)
-            g_inCount[g_inTmp[i].key]++;
-    static int *at;
-    static int atSize;
-    if (atSize < keys) { free(at); at = (int *)malloc(keys * sizeof(int)); atSize = at ? keys : 0; }
-    if (!at)
-        return 0;
-    for (int k = 0, sum = 0; k < keys; k++) { at[k] = sum; sum += g_inCount[k]; }
-    short *dst = (short *)(g_mem + g_inj * 4);
+            B->inCount[B->inTmp[i].key]++;
+    for (int k = 0, sum = 0; k < keys; k++) { at[k] = sum; sum += B->inCount[k]; }
+    short *dst = B->inj;
     for (int r = 0; r < count; r++)
         for (int i = ranges[r][0] * 18; i < ranges[r][0] * 18 + ranges[r][2]; i++, n++)
-            memcpy(dst + at[g_inTmp[i].key]++ * 8, g_inTmp[i].j, 8);
+            memcpy(dst + at[B->inTmp[i].key]++ * 8, B->inTmp[i].j, 8);
     FlushLines(dst, n * 16);
     __sync();
-    g_inLevels = maxL;
+    B->inLevels = maxL;
     return n;
 }
 
-int IntraJobs(int *bad)
+/* The intra job list of the whole picture from the ranges' (which cover it, or it is built anew). */
+int IntraFinish(Build *B)
 {
-    int maxL, r[1][3] = { { 0, g_mbs, 0 } };
-    r[0][2] = IntraRange(0, g_mbs, bad, &maxL);
-    return IntraSort(r, 1, maxL);
+    int (*r)[4] = B->range, count = (int)B->nRanges, mbs = 0, maxL = 0, i = 0;
+    if (count <= MAXRANGES) {
+        for (int k = 1; k < count; k++)             /* by first macroblock */
+            for (int j = k; j > 0 && r[j - 1][0] > r[j][0]; j--) {
+                int t[4], *m = B->mc[j];
+                memcpy(t, r[j], sizeof(t)); memcpy(r[j], r[j - 1], sizeof(t)); memcpy(r[j - 1], t, sizeof(t));
+                B->mc[j] = B->mc[j - 1]; B->mc[j - 1] = m;
+            }
+        for (; i < count && r[i][0] == mbs; i++) {
+            mbs += r[i][1];
+            if (r[i][3] > maxL) maxL = r[i][3];
+        }
+    }
+    if (i == count && mbs == g_mbs)
+        return IntraSort(B, r, count, maxL);
+    int all[1][4] = { { 0, g_mbs, 0, 0 } }, bad = 0;    /* a gap or an overlap: not every slice reached the hook */
+    all[0][2] = IntraRange(B, 0, g_mbs, &bad, &maxL);
+    B->bad += bad;
+    return IntraSort(B, all, 1, maxL);
 }
 
 /* Draws intra level L (inside an export); *first: its first job. Leaves the deblock passes' state set. */
@@ -1349,13 +1351,13 @@ void IntraLevel(D3DDevice *d, int L, int *first)
     d->SetStreamSource(2, &g_vb, 0, 4);
     float r[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)g_cplane, 0 };
     d->SetVertexShaderConstantF(3, r, 1);
-    const int *c = g_inCount + L * IN_SHADERS;
+    const int *c = g_b->inCount + L * IN_SHADERS;
     for (int k = 0; k < IN_SHADERS; k++) {
         if (!c[k])
             continue;
         float w[4] = { (float)(g_inj / 4 + *first), 0, (float)g_lumaBase, (float)g_chromaBase };
         d->SetVertexShaderConstantF(1, w, 1);
-        d->SetVertexShader((ff_h264_gpujob_mbaff ? g_inVsF : g_inVs)[k]);
+        d->SetVertexShader((g_job->mbaff ? g_inVsF : g_inVs)[k]);
         d->DrawPrimitive(D3DPT_POINTLIST, 0, c[k]);
         *first += c[k];
     }
@@ -1368,7 +1370,7 @@ void IntraLevel(D3DDevice *d, int L, int *first)
 void Intra(D3DDevice *d)
 {
     int first = 0;
-    for (int L = 1; L <= g_inLevels; L++) {
+    for (int L = 1; L <= g_b->inLevels; L++) {
         d->BeginExport(0, &g_vb, D3DBEGINEXPORT_VERTEXSHADER);
         IntraLevel(d, L, &first);
         d->EndExport(0, &g_vb, 0);
@@ -1436,24 +1438,21 @@ void Release()
         if (g_inVsF[i]) { g_inVsF[i]->Release(); g_inVsF[i] = NULL; }
     }
     if (g_inDecl) { g_inDecl->Release(); g_inDecl = NULL; }
-    free(g_cell); free(g_inCount); free(g_inTmp);
-    g_cell = g_inCount = NULL;
-    g_inTmp = NULL;
     free(g_snap);
     g_snap = NULL;
     g_resMem = NULL;
     g_full = false;
-    ff_h264_gpujob_mbs = NULL;
-    ff_h264_gpujob_refs = NULL;
-    ff_h264_gpujob_refidx = NULL;
-    ff_h264_gpujob_refidx1 = NULL;
-    ff_h264_gpujob_mv1 = NULL;
-    ff_h264_gpujob_field = NULL;
-    ff_h264_gpujob_sets = 0;
-    free(g_refIdx); free(g_refIdx1); free(g_mv1); free(g_field);
-    g_refIdx = g_refIdx1 = NULL;
-    g_mv1 = NULL;
-    g_field = NULL;
+    for (int k = 0; k < g_njobs; k++) {
+        Build *b = &g_build[k];
+        free(g_jobs[k].refidx); free(g_jobs[k].refidx1); free(g_jobs[k].mv1); free(g_jobs[k].field);
+        free(b->key); free(b->cell); free(b->inTmp); free(b->mbLevel); free(b->inCount);
+        for (int i = 0; i < MAXRANGES; i++)
+            free(b->mc[i]);
+        memset(b, 0, sizeof(*b));
+    }
+    g_njobs = 0;
+    g_jobs = g_job = NULL;
+    g_b = NULL;
     for (int i = 0; i < 14; i++)
         if (g_biVs[i]) { g_biVs[i]->Release(); g_biVs[i] = NULL; }
     if (g_biDecl) { g_biDecl->Release(); g_biDecl = NULL; }
@@ -1667,17 +1666,14 @@ bool gpu_deblock_planes(int set, uint8_t *planes[3], int pitch[3], void *tex[3])
 }
 
 static bool g_early;
-void gpu_deblock_slice(int ctx, int first, int mbs);
-static int g_ranges[256][3], g_rangeMax[256];  /* the slices' intra jobs: first macroblock, macroblocks, jobs */
-static volatile long g_nRanges;
-static volatile long g_sliceBad, g_sliceMcBad;  /* unsupported macroblocks; of them sub-8x8 motion */
+void gpu_deblock_slice(GpuJob *job, int ctx, int first, int mbs);
 
 /* This picture's planes and its reference. */
 static void SelectPlanes(void)
 {
     int du = g_planeU - g_plane;
     if (g_full)
-        g_cur = ff_h264_gpujob_cur_set < g_nsets ? ff_h264_gpujob_cur_set : 0;
+        g_cur = g_job->cur_set < g_nsets ? g_job->cur_set : 0;
     g_plane = g_set[g_cur];
     g_planeU = g_plane + du;
     g_planeV = g_planeU + g_planeC;
@@ -1742,6 +1738,7 @@ void gpu_deblock_set_early(bool early)
     }
     g_early = early;
     gpu_idct_early = early;
+    ff_h264_gpujob_slice_hook = gpu_deblock_slice;
     if (!early)
         return;
     static bool lockInit;
@@ -1754,13 +1751,61 @@ void gpu_deblock_set_early(bool early)
         XSetThreadProcessor(g_feedThread, 5);
         ResumeThread(g_feedThread);
     }
-    ff_h264_gpujob_slice_hook = gpu_deblock_slice;
 }
 
-/* A slice is parsed (slice thread): its chunks are closed here, the rest goes to the feeder. */
-void gpu_deblock_slice(int ctx, int first, int mbs)
+/* The MC jobs of a parsed slice, cnt and fst as McJobsRange; it flushes them and syncs. */
+static void SliceMc(Build *b, int first, int mbs, int *cnt, int *fst)
 {
-    if (!g_mem || !Sliced() || mbs <= 0 || first < 0 || first + mbs > g_mbs)
+    FlushLines(b->job->mbs + first, mbs * 80);
+    FlushLines(b->job->refs + first * 4, mbs * 4);
+    int bad = 0;
+    McJobsRange(b, first, mbs, first * 4, cnt, fst, &bad);
+    if (bad)
+        InterlockedExchangeAdd(&b->bad, bad), InterlockedExchangeAdd(&b->mcBad, bad);
+}
+
+/* Its intra jobs, and the range it is. */
+static void SliceIntra(Build *b, int first, int mbs, int *mc)
+{
+    int maxL, bad = 0, jobs = IntraRange(b, first, mbs, &bad, &maxL);
+    if (bad)
+        InterlockedExchangeAdd(&b->bad, bad);
+    long k = InterlockedIncrement(&b->nRanges) - 1;
+    if (k < MAXRANGES) {
+        b->range[k][0] = first;
+        b->range[k][1] = mbs;
+        b->range[k][2] = jobs;
+        b->range[k][3] = maxL;
+        if (mc)
+            b->mc[k] = mc;
+    }
+}
+
+/* Not the early mode: one thread builds a picture's ranges. */
+static void BuildSlice(Build *b, int first, int mbs)
+{
+    const long k = b->nRanges;
+    if (k < MAXRANGES && !b->mc[k])
+        b->mc[k] = (int *)malloc(2 * MCK * sizeof(int));
+    if (k >= MAXRANGES || !b->mc[k]) {
+        b->bad++;
+        return;
+    }
+    SliceMc(b, first, mbs, b->mc[k], b->mc[k] + MCK);
+    SliceIntra(b, first, mbs, b->mc[k]);
+}
+
+/* A slice is parsed. Early mode (slice thread): its chunks are closed here, the rest goes to the feeder. Frame
+ * threads: its lists are built here; gpu_deblock_frame draws them when the picture's turn comes. */
+void gpu_deblock_slice(GpuJob *job, int ctx, int first, int mbs)
+{
+    if (!g_mem || mbs <= 0 || first < 0 || first + mbs > g_mbs)
+        return;
+    if (!g_early) {
+        BuildSlice(&g_build[job - g_jobs], first, mbs);
+        return;
+    }
+    if (!Sliced())
         return;
     int tag = gpu_idct_slice_close(ctx);
     if (!g_feedThread || g_feedIn - g_feedOut >= 255) {
@@ -1779,12 +1824,8 @@ void gpu_deblock_slice(int ctx, int first, int mbs)
 
 static void FeedSlice(int tag, int first, int mbs)
 {
-    FlushLines(g_mem + g_rec * 4 + first * 80, mbs * 80);
-    FlushLines(g_mem + g_refs * 4 + first * 4, mbs * 4);
-    int cnt[MCK], fst[MCK], bad = 0;
-    McJobsRange(first, mbs, first * 4, cnt, fst, &bad);     /* flushes and syncs */
-    if (bad)
-        InterlockedExchangeAdd(&g_sliceBad, bad), InterlockedExchangeAdd(&g_sliceMcBad, bad);
+    int cnt[MCK], fst[MCK];
+    SliceMc(g_b, first, mbs, cnt, fst);
     D3DDevice *d = gfx_begin();
     gpu_idct_slice_draw(d, tag);
     DWORD colorWrite;
@@ -1793,75 +1834,46 @@ static void FeedSlice(int tag, int first, int mbs)
     d->InsertFence();                   /* hands the commands to the GPU now */
     EndPasses(d, colorWrite);
     gfx_end();
-    int maxL, ibad = 0, jobs = IntraRange(first, mbs, &ibad, &maxL);    /* while the GPU runs the MC */
-    if (ibad)
-        InterlockedExchangeAdd(&g_sliceBad, ibad);
-    long k = InterlockedIncrement(&g_nRanges) - 1;
-    if (k < 256) {
-        g_ranges[k][0] = first;
-        g_ranges[k][1] = mbs;
-        g_ranges[k][2] = jobs;
-        g_rangeMax[k] = maxL;
-    }
+    SliceIntra(g_b, first, mbs, NULL);  /* while the GPU runs the MC */
 }
 
-/* The slices' intra jobs sorted (they cover the picture), or the whole picture's. */
-static int IntraSliced(int *bad)
+void gpu_deblock_parsed(int k)
 {
-    int count = (int)g_nRanges, mbs = 0, maxL = 0;
-    if (count > 256)
-        return IntraJobs(bad);
-    for (int i = 1; i < count; i++)                 /* by first macroblock */
-        for (int j = i; j > 0 && g_ranges[j - 1][0] > g_ranges[j][0]; j--) {
-            int t[3] = { g_ranges[j][0], g_ranges[j][1], g_ranges[j][2] }, m = g_rangeMax[j];
-            memcpy(g_ranges[j], g_ranges[j - 1], sizeof(t)); g_rangeMax[j] = g_rangeMax[j - 1];
-            memcpy(g_ranges[j - 1], t, sizeof(t)); g_rangeMax[j - 1] = m;
-        }
-    for (int i = 0; i < count; i++) {
-        if (g_ranges[i][0] != mbs)                  /* a gap or an overlap: not every slice reached the hook */
-            return IntraJobs(bad);
-        mbs += g_ranges[i][1];
-        if (g_rangeMax[i] > maxL) maxL = g_rangeMax[i];
-    }
-    if (mbs != g_mbs)
-        return IntraJobs(bad);
-    return IntraSort(g_ranges, count, maxL);
+    Build *b = &g_build[k];
+    b->inJobs = IntraFinish(b);
+    FlushLines(b->job->mbs, g_mbs * 88);    /* the records, reference sets and masks */
+    __sync();
+    b->parsed = true;
 }
 
-void gpu_deblock_begin_picture(void)
+void gpu_deblock_begin(int k)
 {
-    if (!g_mem)
-        return;
-    g_sliceBad = g_sliceMcBad = 0;
-    g_nRanges = 0;
+    if (g_recFence[k])
+        D3DDevice_BlockOnFence(g_recFence[k]);  /* the GPU is done with this job's previous picture */
+    g_recFence[k] = 0;
+    g_build[k].nRanges = g_build[k].bad = g_build[k].mcBad = 0;
+    g_build[k].parsed = false;
+    g_jobs[k].keep = (g_last >= 0 ? 1u << g_last : 0) | (g_prev >= 0 ? 1u << g_prev : 0) | g_heldMask;
+}
+
+void gpu_deblock_select(int k)
+{
+    g_job = &g_jobs[k];
+    g_b = &g_build[k];
     SelectPlanes();
-    g_bufSet ^= 1;
-    if (g_setFence[g_bufSet])
-        D3DDevice_BlockOnFence(g_setFence[g_bufSet]);  /* the GPU is done with this set's previous picture */
-    g_setFence[g_bufSet] = 0;
-    int d = g_recOff[g_bufSet];
+    const int d = g_recOff[k];
     g_rec = g_rec0 + d;
     g_refs = g_refs0 + d;
     g_bmask = g_bmask0 + d;
     g_mcl = g_mcl0 + d;
     g_mcc = g_mcc0 + d;
     g_inj = g_inj0 + d;
-    ff_h264_gpujob_mbs = g_mem + g_rec * 4;
-    if (g_full) {
-        ff_h264_gpujob_sets = g_nsets;
-        ff_h264_gpujob_refs = g_mem + g_refs * 4;
-        ff_h264_gpujob_refidx = g_refIdx;
-        ff_h264_gpujob_refidx1 = g_refIdx1;
-        ff_h264_gpujob_mv1 = g_mv1;
-        ff_h264_gpujob_field = g_field;
-        ff_h264_gpujob_keep = (g_last >= 0 ? 1u << g_last : 0) | (g_prev >= 0 ? 1u << g_prev : 0) | g_heldMask;
-    }
 }
 
 void gpu_deblock_wait(void)
 {
-    if (g_mem && g_setFence[g_bufSet])
-        D3DDevice_BlockOnFence(g_setFence[g_bufSet]);
+    if (g_mem && g_lastFence)
+        D3DDevice_BlockOnFence(g_lastFence);
 }
 
 void gpu_deblock_invalidate_planes(int set)
@@ -1870,7 +1882,7 @@ void gpu_deblock_invalidate_planes(int set)
         Invalidate(g_pmem + g_set[set] * 4, g_setSize * 4);
 }
 
-bool gpu_deblock_open(int width, int height, bool gpu_edges)
+bool gpu_deblock_open(int width, int height, bool gpu_edges, GpuJob *jobs, int njobs)
 {
     gpu_deblock_close();
     QueryPerformanceFrequency(&g_freq);
@@ -1909,7 +1921,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_setSize = g_planeV + g_planeC - g_plane;
     /* The planes are their own allocation (g_pmem). Export streams index at most 2^23 elements, so everything the
      * passes export (tiles, edge jobs) lies below g_rec; the shaders' float indices are exact below 2^24. */
-    g_nsets = MAXSETS;
+    g_nsets = 20 + (njobs > 2 ? njobs - 3 : 0);     /* frame threads: a picture parsed ahead has its set already */
     for (int k = 0; k < g_nsets; k++)
         g_set[k] = g_plane + k * g_setSize;
     g_cur = 0;
@@ -1920,12 +1932,16 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_planeInU = g_planeIn + (g_planeU - g_plane);
     g_planeInV = g_planeInU + g_planeC;
     g_rec0 = g_rec; g_refs0 = g_refs; g_bmask0 = g_bmask; g_mcl0 = g_mcl; g_mcc0 = g_mcc; g_inj0 = g_inj;
-    int extra = ((g_planeInV + g_planeC + 1023) & ~1023) + (g_rec & 1023);   /* same alignment as set 0 */
+    /* The other sets follow, at multiples of 4 KB from the first. With frame threads (never deblocking only) from
+     * g_planeIn on. */
+    const int stride = ((g_inEnd - g_rec + 1023) & ~1023) + (g_rec & 1023 ? 1024 : 0);
+    int off = ((njobs > 2 ? g_planeIn : g_planeInV + g_planeC) + 1023 & ~1023) - (g_rec & ~1023);
     g_recOff[0] = 0;
-    g_recOff[1] = extra - g_rec;
-    g_bufSet = 0;
-    g_setFence[0] = g_setFence[1] = 0;
-    g_size = (DWORD)(extra + g_inEnd - g_rec) * 4 + 4096;
+    for (int k = 1; k < njobs; k++, off += stride)
+        g_recOff[k] = off;
+    memset(g_recFence, 0, sizeof(g_recFence));
+    g_lastFence = 0;
+    g_size = (DWORD)(g_inEnd + g_recOff[njobs - 1]) * 4 + 4096;
     g_mem = (BYTE *)XPhysicalAlloc(g_size, MAXULONG_PTR, 0, PAGE_READWRITE | MEM_LARGE_PAGES);
     g_pmem = (BYTE *)XPhysicalAlloc((DWORD)g_nsets * g_setSize * 4, MAXULONG_PTR, 4096, PAGE_READWRITE);
     if (!g_mem || !g_pmem || g_rec >= 1 << 23 || g_size / 4 > 1 << 24) {
@@ -1941,20 +1957,37 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
     g_cj = (Job *)calloc(2 * g_mbs * 4, sizeof(Job));
     g_count = (int *)calloc(3 * g_steps, sizeof(int));
     g_touched = (BYTE *)calloc(g_mbs, 1);
-    g_cell = (int *)malloc((g_mbs * 16 + g_mbs) * sizeof(int));
-    g_inCount = (int *)malloc((g_mbs * 6 + 2) * IN_SHADERS * sizeof(int));
-    g_inTmp = (InJob *)malloc(g_mbs * 18 * sizeof(InJob));
-    g_refIdx = (BYTE *)calloc(g_mbs, 4);
-    g_refIdx1 = (BYTE *)calloc(g_mbs, 4);
-    g_mv1 = (short *)calloc(g_mbs, 64);
-    g_field = (BYTE *)calloc(g_mbs, 1);
+    g_jobs = g_job = jobs;
+    g_njobs = njobs;
+    bool ok = true;
+    for (int k = 0; k < njobs; k++) {
+        GpuJob *j = &jobs[k];
+        j->mbs = (GpuJobMb *)(g_mem + (g_rec + g_recOff[k]) * 4);
+        j->refs = g_mem + (g_refs + g_recOff[k]) * 4;
+        j->bmask = g_mem + (g_bmask + g_recOff[k]) * 4;
+        j->sets = g_nsets;
+        j->refidx = (BYTE *)calloc(g_mbs, 4);
+        j->refidx1 = (BYTE *)calloc(g_mbs, 4);
+        j->mv1 = (short *)calloc(g_mbs, 64);
+        j->field = (BYTE *)calloc(g_mbs, 1);
+        Build *b = &g_build[k];
+        b->job = j;
+        b->mcl = (short *)(g_mem + (g_mcl + g_recOff[k]) * 4);
+        b->mcc = (short *)(g_mem + (g_mcc + g_recOff[k]) * 4);
+        b->inj = (short *)(g_mem + (g_inj + g_recOff[k]) * 4);
+        b->key = (short *)malloc(g_mbs * 8 * sizeof(short));
+        b->cell = (int *)malloc(g_mbs * 17 * sizeof(int));
+        b->inTmp = (InJob *)malloc(g_mbs * 18 * sizeof(InJob));
+        b->mbLevel = (short *)calloc(g_mbs, sizeof(short));
+        ok = ok && j->refidx && j->refidx1 && j->mv1 && j->field && b->key && b->cell && b->inTmp && b->mbLevel;
+    }
     g_rowL = (int *)calloc(g_mbs * 64, sizeof(int));
     g_rowC = (int *)calloc(g_mbs * 8, sizeof(int));
     g_mvl = (MbE *)calloc(g_mbs * 16 * 4, sizeof(MbE));
     g_mvc = (MbE *)calloc(2 * g_mbs * 8 * 2, sizeof(MbE));
     g_mhl = (MbE *)calloc(g_mbs * 6, sizeof(MbE));
     g_mhc = (MbE *)calloc(2 * g_mbs * 6, sizeof(MbE));
-    if (!g_refIdx || !g_refIdx1 || !g_mv1 || !g_field || !g_rowL || !g_rowC || !g_mvl || !g_mvc || !g_mhl || !g_mhc || !g_lj || !g_cj || !g_count || !g_touched || !g_cell || !g_inCount || !g_inTmp) {
+    if (!ok || !g_rowL || !g_rowC || !g_mvl || !g_mvc || !g_mhl || !g_mhc || !g_lj || !g_cj || !g_count || !g_touched) {
         Release();
         return false;
     }
@@ -1993,7 +2026,7 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
         d->CreatePixelShader((const DWORD *)code->GetBufferPointer(), &g_ps);
         code->Release();
     }
-    bool ok = g_decl && g_ps;
+    ok = g_decl && g_ps;
     for (int i = 0; i < 16; i++)
         ok = SUCCEEDED(d->CreateVertexShader(vs[i], &g_vs[i])) && ok;
     const DWORD *mbvs[4] = { g_vs_db_mbaff_lv, g_vs_db_mbaff_cv, g_vs_db_mbaff_lh, g_vs_db_mbaff_ch };
@@ -2065,8 +2098,6 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges)
         return false;
     }
     ff_h264_gpujob_tables(g_tables);
-    ff_h264_gpujob_mbs = g_mem + g_rec * 4;
-    g_done = ff_h264_deblock_frames;
     if (!g_gpuEdges)
         ff_h264_deblock_hook = Hook;
     ff_h264_deblock_mbaff = MbaffHook;
@@ -2131,30 +2162,25 @@ void gpu_deblock_discard(void)
     memset(g_lj, 0, 2 * g_mbs * 4 * sizeof(Job));
     memset(g_cj, 0, 2 * g_mbs * 4 * sizeof(Job));
     memset(g_touched, 0, g_mbs);
-    g_done = ff_h264_deblock_frames;
-}
-
-void gpu_deblock_masks(void)
-{
-    if (g_mem && g_full && ff_h264_gpujob_has_b)
-        ff_h264_gpujob_bmasks(g_mem + g_bmask * 4);
 }
 
 int gpu_deblock_mc_bad;             /* diagnostics: the last picture's quadrants with more than one vector */
 const BYTE *gpu_deblock_dbg_rec;    /* diagnostics: the last picture's records (80 bytes per macroblock) */
+const BYTE *gpu_deblock_dbg_refidx; /* and its list 0 reference indexes (4 per macroblock) */
 
 bool gpu_deblock_frame(struct gpu_deblock_times *t)
 {
     memset(t, 0, sizeof(*t));
-    if (!g_mem || g_done == ff_h264_deblock_frames)
+    if (!g_mem || !g_job->pictures)
         return false;
-    g_done = ff_h264_deblock_frames;
     SelectPlanes();
     uint8_t *planes[3] = { ff_h264_deblock_plane[0], ff_h264_deblock_plane[1], ff_h264_deblock_plane[2] };
     int linesize[3] = { ff_h264_deblock_linesize[0], ff_h264_deblock_linesize[1], ff_h264_deblock_linesize[1] };
     LARGE_INTEGER t0 = Now();
-    g_useMask = g_full && ff_h264_gpujob_has_b;     /* gpu_deblock_masks made them */
-    if (g_gpuEdges)
+    g_useMask = g_full && g_job->has_b;
+    if (g_b->parsed)
+        ;                                       /* gpu_deblock_parsed flushed them */
+    else if (g_gpuEdges)
         FlushLines(g_mem + g_rec * 4, g_mbs * 88);  /* the records and reference sets; CopyIn's Flush syncs */
     else
         BuildJobs(&t->luma_jobs, &t->chroma_jobs);
@@ -2164,7 +2190,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
         return true;
     bool full = g_full && g_resMem && g_gpuEdges;
     bool mbDb = false;
-    const bool noDb = g_full && g_gpuEdges && g_resMem && !ff_h264_gpujob_deblock;  /* no slice filters */
+    const bool noDb = g_full && g_gpuEdges && g_resMem && !g_job->deblock;  /* no slice filters */
     if (g_mbaffDb) {                        /* MBAFF: the recorded edges -> job lists, the tables cleared */
         const int waves = g_mbw + g_mbh / 2 - 1, max = 56 * g_mbs;
         if (!g_mbJob) {
@@ -2223,24 +2249,26 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
             Flush(g_mem, g_cjob * 4);
         }
         LARGE_INTEGER j0 = Now();
-        t->mc_jobs = sliced ? 0 : McJobs(&t->in_bad);
-        if (sliced)
-            t->in_bad += g_sliceBad;
+        if (!sliced && !g_b->parsed)
+            BuildSlice(g_b, 0, g_mbs);
         t->mcjobs_ms = Ms(j0, Now());
-        gpu_deblock_mc_bad = sliced ? g_sliceMcBad : t->in_bad;
+        gpu_deblock_mc_bad = g_b->mcBad;
         gpu_deblock_dbg_rec = g_mem + g_rec * 4;
+        gpu_deblock_dbg_refidx = g_job->refidx;
         bool early = !(gpu_deblock_test & 3);   /* the GPU runs the MC while the CPU builds the intra jobs */
         if (early && !sliced) {
-            Mc(d, edgesInMc);
+            for (int k = 0; k < g_b->nRanges && k < MAXRANGES; k++)
+                Mc(d, edgesInMc && !k, g_b->range[k][0] * 4, g_b->mc[k], g_b->mc[k] + MCK);
             d->InsertFence();
         }
-        t->in_jobs = sliced ? IntraSliced(&t->in_bad) : IntraJobs(&t->in_bad);
-        t->in_levels = g_inLevels;
+        t->in_jobs = g_b->parsed ? g_b->inJobs : IntraFinish(g_b);
+        t->in_bad += g_b->bad;
+        t->in_levels = g_b->inLevels;
         LARGE_INTEGER m0 = Now();
         t->recjobs_ms = Ms(j0, m0);
         ts = m0;
         if (!early && !sliced)
-            Mc(d, edgesInMc);
+            Mc(d, edgesInMc, 0, g_b->mc[0], g_b->mc[0] + MCK);
         if (!test) t->mc_ms = Stage(d, &ts);
         if ((gpu_deblock_test & 3) || noDb)   /* own passes for the tests, the stage profile, no deblocking (else in
                                                   StepsFixed) */
@@ -2274,7 +2302,7 @@ bool gpu_deblock_frame(struct gpu_deblock_times *t)
     EndPasses(d, colorWrite);
     DWORD fence = d->InsertFence();
     gfx_end();
-    g_setFence[g_bufSet] = fence;
+    g_recFence[g_job - g_jobs] = g_lastFence = fence;
     if (mbDb)
         g_mbFence = fence;
     if (!full || gpu_deblock_test)          /* full decoding: the display and the next passes follow on the GPU */

@@ -8,7 +8,8 @@
  *   x360hw_init(device);                       once, on the thread that created the device
  *   c = avcodec_alloc_context3(&ff_h264_decoder);
  *   c->get_format = x360hw_get_format;         picks AV_PIX_FMT_X360 when the GPU decoder can open
- *   avcodec_open2(c, ...);                     slice threads as usual (4 on the console)
+ *   c->thread_type, c->thread_count = 4;       see Modes below
+ *   avcodec_open2(c, ...);
  *   for each access unit:
  *       r = avcodec_decode_video2(c, frame, &got, &pkt);
  *       AVERROR_PATCHWELCOME: a feature the GPU path does not build yet; close, go on with plain FFmpeg
@@ -49,18 +50,24 @@ void x360hw_unlock(void);
  * stream's size (up to 2560x1440), else FFmpeg's default choice. */
 enum AVPixelFormat x360hw_get_format(struct AVCodecContext *c, const enum AVPixelFormat *fmt);
 /* Modes, through FFmpeg's own options (set before avcodec_open2):
+ *   thread_type FF_THREAD_FRAME    parses thread_count pictures at once (up to 6): for files, which mostly have one
+ *                                  slice per picture; pictures come out thread_count - 1 calls later, interlaced
+ *                                  streams decode in software
+ *   thread_type FF_THREAD_SLICE    parses the slices of one picture at once: lowest delay, for streams with several
+ *                                  slices per picture
  *   flags |= CODEC_FLAG_LOW_DELAY  each picture comes out of the call that decodes it (no reordering delay)
  *   skip_loop_filter               AVDISCARD_ALL, _NONKEY, _BIDIR or _NONREF: no deblocking for those pictures,
  *                                  as in FFmpeg's software decoder (faster, lower quality)
  * Default: FFmpeg's reordering, every picture deblocked; x360hw_frame_hold lets a player queue pictures. */
+
 /* Interlaced streams (MBAFF) on the GPU too: off by default, they decode in software (the GPU path is bit-exact
- * but slower than FFmpeg's software decoder there so far). Call before the decoder opens. */
+ * but slower than FFmpeg's software decoder there so far). Slice threads only. Call before the decoder opens. */
 void x360hw_allow_interlaced(int on);
 /* Waits until the GPU has finished the queued pictures and drops stale CPU cache lines of frame f's planes (an
  * AV_PIX_FMT_X360 frame), so the CPU can read them. Drawing with the textures needs no wait. */
 void x360hw_wait(const struct AVFrame *f);
 /* A decoded frame's picture stays valid only until the next decode call. x360hw_frame_hold keeps it (its planes are
- * not reused) until x360hw_frame_release, up to 4 at a time (NULL beyond that). Call it before the next decode call;
+ * not reused) until x360hw_frame_release, up to 4 at a time (NULL beyond that). Call both on the thread that decodes, before the next decode call;
  * a player can then decode ahead and show the pictures at its own pace. Closing the decoder drops all holds. */
 X360HwPicture *x360hw_frame_hold(const struct AVFrame *f);
 void x360hw_frame_release(X360HwPicture *p);

@@ -13,12 +13,12 @@
 #include "../examples/common/app.h"
 
 #define RUNS 3
-extern "C" volatile long ff_h264_gpujob_bad;   /* why the last picture was not built (0: the GPU job builder) */
-extern "C" void *ff_h264_gpujob_frames[20];
+#include "libavcodec/h264_gpujob.h"
+extern long x360hw_bad;   /* why the last picture was not built (0: the GPU job builder) */
 void gpu_deblock_invalidate_planes(int set);
 static int hold_n;
 extern const BYTE *gpu_deblock_dbg_rec;
-extern "C" uint8_t *ff_h264_gpujob_refidx;
+extern const BYTE *gpu_deblock_dbg_refidx;
 extern int gpu_deblock_mc_bad;                 /* of these: sub-8x8 motion (else intra) */
 static int runs = RUNS;
 #define DRAIN 20                /* empty packets after the clip: the pictures still held for display order */
@@ -164,7 +164,7 @@ static void diff_detail(const app_clip *clip, int index, const X360HwPicture *pi
                     fm[6], fm[7], rm[8 * y], rm[8 * y + 1], rm[8 * y + 2], rm[8 * y + 3], rm[8 * y + 4], rm[8 * y + 5],
                     rm[8 * y + 6], rm[8 * y + 7]);
         }
-        const uint8_t *ri = ff_h264_gpujob_refidx + 4 * (my * (w / 16) + mx);
+        const uint8_t *ri = gpu_deblock_dbg_refidx + 4 * (my * (w / 16) + mx);
         const BYTE *rc = gpu_deblock_dbg_rec + 80 * (my * (w / 16) + mx);
         app_log("  ref %d %d %d %d, intra %d t8 %d qp %d nnz %04x coded %04x %04x\n", ri[0], ri[1], ri[2], ri[3], rc[0], rc[1],
                 rc[2], *(const WORD *)(rc + 8), *(const WORD *)(rc + 12), *(const WORD *)(rc + 14));
@@ -267,7 +267,7 @@ static void row_gpu(const app_clip *clip, bool check)
                 }
                 if (hold_n && nheld == hold_n) {        /* the oldest held picture: unchanged? then release it */
                     X360HwPicture *p = held[0];
-                    for (int k = 0; k < 20; k++)
+                    for (int k = 0; k < GJ_MAXSETS; k++)
                         if (ff_h264_gpujob_frames[k] == p)
                             gpu_deblock_invalidate_planes(k);
                     held_bad += ref_hash[held_out[0]] != hash_planes(p->data, p->pitch, clip->width, clip->height);
@@ -296,7 +296,7 @@ static void row_gpu(const app_clip *clip, bool check)
     avcodec_free_frame(&f);
     if (unsupported >= 0) {
         app_log("%-16s access unit %d uses a feature the GPU path does not support yet (bits %lx, sub8x8 %d)\n",
-                check ? "GPU check" : "GPU overlapped", unsupported, ff_h264_gpujob_bad, gpu_deblock_mc_bad);
+                check ? "GPU check" : "GPU overlapped", unsupported, x360hw_bad, gpu_deblock_mc_bad);
         return;
     }
     if (check)
@@ -317,6 +317,7 @@ void __cdecl main()
     app_clip clip;
     app_log_file = fopen("game:\\bench.txt", "w");
     if (!app_init_display()) { app_log("no display\n"); return; }
+    av_log_set_level(AV_LOG_QUIET);         /* damaged clips: thousands of lines */
     x360hw_allow_interlaced(1);             /* the bench tests the GPU path on interlaced clips too */
     app_cpu_dsp();
     if (FILE *o = fopen("game:\\opts.txt", "r")) {
@@ -327,6 +328,7 @@ void __cdecl main()
             else if (!strcmp(w, "skip=nonkey")) app_skip_lf = AVDISCARD_NONKEY;
             else if (!strcmp(w, "skip=bidir")) app_skip_lf = AVDISCARD_BIDIR;
             else if (!strcmp(w, "skip=nonref")) app_skip_lf = AVDISCARD_NONREF;
+            else if (!strncmp(w, "frames=", 7)) app_frame_threads = atoi(w + 7);
             else if (!strncmp(w, "hold=", 5)) hold_n = atoi(w + 5) < 1 ? 0 : atoi(w + 5) > 4 ? 4 : atoi(w + 5);
             app_log("option %s\n", w);
         }
