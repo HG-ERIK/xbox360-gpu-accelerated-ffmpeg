@@ -1045,6 +1045,8 @@ void Mc(D3DDevice *d, bool edges, int base, const int *cnt, const int *fst)
             const int fr = ri < 32 ? ri : (ri - 32) >> 1;     /* frame index; a field slot: its frame's weights */
             const float fm = ri < 32 ? 0.0f : (float)(1 + (ri & 1));   /* 1 top field, 2 bottom field */
             int set = tab ? tab->set[list][fr] : (g_last < 0 ? g_cur : g_last);
+            if (set < 0 || set >= g_nsets)  /* damaged stream: a counted bad quadrant, the picture is dropped */
+                set = g_cur;
             IDirect3DTexture9 *ref = g_setTex[set];
             float first = g == 3 ? (float)(g_mcc / 8 + base * 2) : (float)(g_mcl / 2 + base * 8);
             float r[4] = { (float)g_mbw, 1.0f / (float)g_mbw, (float)(g_w - 1), (float)(g_h - 1) };
