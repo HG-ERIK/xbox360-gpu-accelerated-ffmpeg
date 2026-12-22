@@ -1,6 +1,6 @@
 """Builds everything with the Xbox 360 SDK (XDK) compiler.
 
-    python build.py            FFmpeg libraries, shaders, x360hw.lib, player.xex, bench.xex
+    python build.py            FFmpeg libraries, shaders, x360hw.lib, bench.xex
     python build.py ffmpeg     only the FFmpeg libraries
 
 Environment: XEDK (default: the SDK's install folder). Output goes to build/.
@@ -190,7 +190,6 @@ def main():
     ok = all([ffmpeg_lib(n) for n in FF_LIBS])
     if ok and "ffmpeg" not in what:
         ok = (shaders() and x360hw_lib()
-              and xex("player", [os.path.join(ROOT, "examples", "player", "main.cpp")])
               and xex("bench", [os.path.join(ROOT, "bench", "bench.cpp")]))
     sys.exit(0 if ok else 1)
 
