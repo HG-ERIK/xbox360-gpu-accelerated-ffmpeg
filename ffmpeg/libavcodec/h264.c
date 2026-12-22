@@ -3635,8 +3635,10 @@ static int decode_slice_header(H264Context *h, H264Context *h0)
         } else {
             release_unused_pictures(h, 0);
             ff_h264_deblock_frames++;
-            if (h->gj)
-                h->gj->pictures++;      /* the second field: a picture of its own for the GPU decoder */
+            if (h->gj) {                /* the second field: a picture of its own for the GPU decoder */
+                h->gj->pictures++;
+                h->gj->cur_set = h->cur_pic_ptr->gpu_set < 0 ? 0 : h->cur_pic_ptr->gpu_set;
+            }
         }
         /* Some macroblocks can be accessed before they're available in case
         * of lost slices, MBAFF or threading. */
@@ -5019,7 +5021,7 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
     uint64_t started = __mftb();
     int first = h->mb_x + h->mb_y * h->mb_width, mbs = h->gj_mbs;
     int result = decode_slice_body(avctx, arg);
-    if (ff_h264_gpujob_slice_hook && h->gj)     /* a field picture: its pair rows */
+    if (ff_h264_gpujob_slice_hook && h->gj && !(h->gj->bad & GJ_UNSUPPORTED))   /* a field picture: its pair rows */
         ff_h264_gpujob_slice_hook(h->gj, h->gj_ctx, first - (h->picture_structure == PICT_BOTTOM_FIELD) * h->mb_width,
                                   (h->gj_mbs - mbs) << FIELD_PICTURE);
     h->xbox_parallel_diagnostic.slice_ticks += __mftb() - started;

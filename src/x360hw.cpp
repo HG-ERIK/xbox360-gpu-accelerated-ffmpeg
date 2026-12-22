@@ -109,6 +109,12 @@ static int end_picture(AVCodecContext *c, const AVFrame *f, int ret, int *got)
         gpu_deblock_select(k);
     }
     gpu_deblock_sync();
+    if (j->bad & GJ_UNSUPPORTED) {          /* never to the GPU: wrong lists make it write outside the planes */
+        x360hw_bad = j->bad;
+        gpu_deblock_discard();
+        *got = 0;
+        return AVERROR_PATCHWELCOME;
+    }
     if (!gpu_idct_run(k) && ret >= 0)
         ret = -1;
     if (ret < 0) {
@@ -118,7 +124,7 @@ static int end_picture(AVCodecContext *c, const AVFrame *f, int ret, int *got)
     }
     bool built = gpu_deblock_frame(&t);
     x360hw_bad = j->bad;
-    if ((j->bad & (GJ_UNSUPPORTED | GJ_REF_NOT_PREV)) || (built && t.in_bad)) {
+    if ((j->bad & GJ_REF_NOT_PREV) || (built && t.in_bad)) {
         if (built)
             gpu_deblock_drop_last();
         *got = 0;
