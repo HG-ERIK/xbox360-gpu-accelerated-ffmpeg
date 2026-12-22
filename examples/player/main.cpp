@@ -4,6 +4,50 @@
 #include "../common/app.h"
 #include "font.h"
 
+/* ---------------------------------------------------------------- present */
+
+/* Asynchronous swaps: the picture changes at the vertical blank, but the GPU does not wait for it, so decoding goes
+ * on. A plain Present with vsync would hold up the decoder's GPU work too. */
+static IDirect3DTexture9 *front[3];
+static DWORD front_fence[3];                /* after each buffer's last swap */
+static int front_i;
+
+static bool present_init(void)
+{
+    D3DDevice *d = x360hw_lock();
+    bool ok = true;
+    for (int i = 0; i < 3; i++)
+        ok = ok && SUCCEEDED(d->CreateTexture(1280, 720, 1, 0, D3DFMT_LE_X8R8G8B8, 0, &front[i], NULL));
+    d->SetSwapMode(TRUE);
+    x360hw_unlock();
+    return ok;
+}
+
+/* Locks the device to draw the next picture, once its front buffer is off the screen: the GPU has passed the swap
+ * after it, and at most the newest swap still waits for its vertical blank. */
+static D3DDevice *begin_picture(void)
+{
+    int older = (front_i + 1) % 3, newest = (front_i + 2) % 3;
+    for (;; Sleep(1)) {
+        D3DDevice *d = x360hw_lock();
+        D3DSWAP_STATUS st;
+        d->QuerySwapStatus(&st);
+        DWORD waiting = front_fence[newest] && !d->IsFencePending(front_fence[newest]) ? 1 : 0;
+        if (!(front_fence[older] && d->IsFencePending(front_fence[older])) && st.EnqueuedCount <= waiting)
+            return d;
+        x360hw_unlock();
+    }
+}
+
+static void end_picture(D3DDevice *d)
+{
+    d->Resolve(D3DRESOLVE_RENDERTARGET0, NULL, front[front_i], NULL, 0, 0, NULL, 0, 0, NULL);
+    d->Swap(front[front_i], NULL);
+    front_fence[front_i] = d->InsertFence();
+    front_i = (front_i + 1) % 3;
+    x360hw_unlock();
+}
+
 /* ---------------------------------------------------------------- text */
 
 static D3DTexture *font_tex;
@@ -60,7 +104,7 @@ static void font_draw(D3DDevice *d, const float *quads, int count, float r, floa
     d->SetPixelShader(font_ps);
     d->SetPixelShaderConstantF(0, color, 1);
     d->SetTexture(0, font_tex);
-    d->DrawPrimitiveUP(D3DPT_QUADLIST, count, quads, 4 * 4 * sizeof(float));
+    d->DrawPrimitiveUP(D3DPT_QUADLIST, count, quads, 4 * sizeof(float));
     d->SetTexture(0, NULL);
     d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
@@ -228,13 +272,12 @@ static void show(const AVCodecContext *c, const AVFrame *frame, D3DTexture *tex[
     if (c->sample_aspect_ratio.num > 0 && c->sample_aspect_ratio.den > 0)
         aspect *= (float)av_q2d(c->sample_aspect_ratio);
     bool bt709 = c->colorspace == AVCOL_SPC_BT709 || (c->colorspace == AVCOL_SPC_UNSPECIFIED && h > 576);
-    D3DDevice *d = x360hw_lock();
+    D3DDevice *d = begin_picture();
     app_draw_yuv(d, tex, w, h, tex_w, tex_h, aspect, bt709);
     draw_box(d, 64, 36, 560, 44, 0, 0.6f);
     draw_text(d, 76, 42, 1, "%dx%d   %.0f fps   %.1f ms   %s%s", w, h, st->fps, st->ms, gpu ? "GPU" : "CPU",
               paused ? "   Paused" : "");
-    d->Present(NULL, NULL, NULL, NULL);
-    x360hw_unlock();
+    end_picture(d);
 }
 
 /* Plays one file. Returns an error text, or NULL. */
@@ -325,8 +368,7 @@ static const char *play(const char *path)
                 st.since.QuadPart += paused;
             }
         }
-        app_log("%s: %d pictures, %d skipped, %s, last %.1f fps %.1f ms\n", path, count, dropped, gpu ? "GPU" : "CPU",
-                st.fps, st.ms);
+        app_log("%s: %d pictures, %d skipped, last %.1f fps %.1f ms\n", path, count, dropped, st.fps, st.ms);
         if (c) x360hw_close(&c);
         reader_close(r);
     }
@@ -371,7 +413,7 @@ static int choose_file(int selected, const char *message)
             if (b & XINPUT_GAMEPAD_DPAD_UP) selected = (selected + file_count - 1) % file_count;
         }
         int top = selected / rows * rows;
-        D3DDevice *d = x360hw_lock();
+        D3DDevice *d = begin_picture();
         d->Clear(0, NULL, D3DCLEAR_TARGET, D3DCOLOR_XRGB(16, 18, 22), 1, 0);
         draw_text(d, 76, 48, 1, "FFmpeg for Xbox 360 with GPU support");
         if (!file_count)
@@ -383,16 +425,14 @@ static int choose_file(int selected, const char *message)
         }
         if (message) draw_text(d, 76, 612, 1, "%s", message);
         draw_text(d, 76, 650, 0.6f, "A: play / pause     B: back to the list     Back: quit");
-        d->Present(NULL, NULL, NULL, NULL);
-        x360hw_unlock();
-        Sleep(10);
+        end_picture(d);
     }
 }
 
 void __cdecl main()
 {
     app_log_file = fopen("game:\\player.txt", "w");
-    if (!app_init_display() || !font_init()) { app_log("no display\n"); return; }
+    if (!app_init_display() || !font_init() || !present_init()) { app_log("no display\n"); return; }
     app_cpu_dsp();
     find_files();
     const char *message = NULL;

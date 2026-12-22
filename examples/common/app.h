@@ -116,7 +116,7 @@ static bool app_init_display(void)
     return true;
 }
 
-/* Draws three L8 textures (Y, U, V) centered on a black screen; call between x360hw_lock and Present.
+/* Draws three L8 textures (Y, U, V) centered on a black screen; call it with the device locked.
  * width x height: the visible part of a texture of tex_w x tex_h texels. aspect: shape of the shown picture. */
 static void app_draw_yuv(D3DDevice *d, D3DTexture *tex[3], int width, int height, int tex_w, int tex_h,
                          float aspect, bool bt709)

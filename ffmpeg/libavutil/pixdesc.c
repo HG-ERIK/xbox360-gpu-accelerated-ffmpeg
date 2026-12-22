@@ -487,56 +487,6 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "0rgb", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 3, 2, 0, 7 },        /* R */
-            { 0, 3, 3, 0, 7 },        /* G */
-            { 0, 3, 4, 0, 7 },        /* B */
-        }, /* comp */
-    },
-    {
-        "rgb0", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 3, 1, 0, 7 },        /* R */
-            { 0, 3, 2, 0, 7 },        /* G */
-            { 0, 3, 3, 0, 7 },        /* B */
-            { 0, 3, 4, 0, 7 },        /* A */
-        }, /* comp */
-    },
-    {
-        "0bgr", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 3, 4, 0, 7 },        /* R */
-            { 0, 3, 3, 0, 7 },        /* G */
-            { 0, 3, 2, 0, 7 },        /* B */
-        }, /* comp */
-    },
-    {
-        "bgr0", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 3, 3, 0, 7 },        /* R */
-            { 0, 3, 2, 0, 7 },        /* G */
-            { 0, 3, 1, 0, 7 },        /* B */
-            { 0, 3, 4, 0, 7 },        /* A */
-        }, /* comp */
-    },
-    {
         "gray16be", /* name */
         1, /* nb_components */
         0, /* log2_chroma_w */
@@ -594,31 +544,587 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "yuva422p", /* name */
-        4, /* nb_components */
+        "vdpau_h264", /* name */
+        0, /* nb_components */
         1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "vdpau_mpeg1", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "vdpau_mpeg2", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "vdpau_wmv3", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "vdpau_vc1", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "rgb48be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
         0, /* log2_chroma_h */
-        PIX_FMT_PLANAR | PIX_FMT_ALPHA, /* flags */
+        PIX_FMT_RGB | PIX_FMT_BE, /* flags */
         {
-            { 0, 0, 1, 0, 7 },        /* Y */
-            { 1, 0, 1, 0, 7 },        /* U */
-            { 2, 0, 1, 0, 7 },        /* V */
-            { 3, 0, 1, 0, 7 },        /* A */
+            { 0, 5, 1, 0, 15 },       /* R */
+            { 0, 5, 3, 0, 15 },       /* G */
+            { 0, 5, 5, 0, 15 },       /* B */
         }, /* comp */
     },
     {
-        "yuva444p", /* name */
-        4, /* nb_components */
+        "rgb48le", /* name */
+        3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
-        PIX_FMT_PLANAR | PIX_FMT_ALPHA, /* flags */
+        PIX_FMT_RGB, /* flags */
         {
-            { 0, 0, 1, 0, 7 },        /* Y */
-            { 1, 0, 1, 0, 7 },        /* U */
-            { 2, 0, 1, 0, 7 },        /* V */
-            { 3, 0, 1, 0, 7 },        /* A */
+            { 0, 5, 1, 0, 15 },       /* R */
+            { 0, 5, 3, 0, 15 },       /* G */
+            { 0, 5, 5, 0, 15 },       /* B */
         }, /* comp */
     },
+    {
+        "rgb565be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 0, 3, 4 },        /* R */
+            { 0, 1, 1, 5, 5 },        /* G */
+            { 0, 1, 1, 0, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "rgb565le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 2, 3, 4 },        /* R */
+            { 0, 1, 1, 5, 5 },        /* G */
+            { 0, 1, 1, 0, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "rgb555be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 0, 2, 4 },        /* R */
+            { 0, 1, 1, 5, 4 },        /* G */
+            { 0, 1, 1, 0, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "rgb555le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 2, 2, 4 },        /* R */
+            { 0, 1, 1, 5, 4 },        /* G */
+            { 0, 1, 1, 0, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "bgr565be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 1, 0, 4 },        /* R */
+            { 0, 1, 1, 5, 5 },        /* G */
+            { 0, 1, 0, 3, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "bgr565le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 1, 0, 4 },        /* R */
+            { 0, 1, 1, 5, 5 },        /* G */
+            { 0, 1, 2, 3, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "bgr555be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 1, 0, 4 },       /* R */
+            { 0, 1, 1, 5, 4 },       /* G */
+            { 0, 1, 0, 2, 4 },       /* B */
+        }, /* comp */
+    },
+    {
+        "bgr555le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 1, 0, 4 },        /* R */
+            { 0, 1, 1, 5, 4 },        /* G */
+            { 0, 1, 2, 2, 4 },        /* B */
+        }, /* comp */
+    },
+    {
+        "vaapi_moco", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "vaapi_idct", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "vaapi_vld", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "yuv420p16le", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 15 },        /* Y */
+            { 1, 1, 1, 0, 15 },        /* U */
+            { 2, 1, 1, 0, 15 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv420p16be", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 15 },        /* Y */
+            { 1, 1, 1, 0, 15 },        /* U */
+            { 2, 1, 1, 0, 15 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv422p16le", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 15 },        /* Y */
+            { 1, 1, 1, 0, 15 },        /* U */
+            { 2, 1, 1, 0, 15 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv422p16be", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 15 },        /* Y */
+            { 1, 1, 1, 0, 15 },        /* U */
+            { 2, 1, 1, 0, 15 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv444p16le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 15 },        /* Y */
+            { 1, 1, 1, 0, 15 },        /* U */
+            { 2, 1, 1, 0, 15 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv444p16be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 15 },        /* Y */
+            { 1, 1, 1, 0, 15 },        /* U */
+            { 2, 1, 1, 0, 15 },        /* V */
+        }, /* comp */
+    },
+    {
+        "vdpau_mpeg4", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "dxva2_vld", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "rgb444le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 2, 0, 3 },        /* R */
+            { 0, 1, 1, 4, 3 },        /* G */
+            { 0, 1, 1, 0, 3 },        /* B */
+        }, /* comp */
+    },
+    {
+        "rgb444be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 0, 0, 3 },        /* R */
+            { 0, 1, 1, 4, 3 },        /* G */
+            { 0, 1, 1, 0, 3 },        /* B */
+        }, /* comp */
+    },
+    {
+        "bgr444le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 1, 0, 3 },        /* R */
+            { 0, 1, 1, 4, 3 },        /* G */
+            { 0, 1, 2, 0, 3 },        /* B */
+        }, /* comp */
+    },
+    {
+        "bgr444be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 1, 1, 0, 3 },       /* R */
+            { 0, 1, 1, 4, 3 },       /* G */
+            { 0, 1, 0, 0, 3 },       /* B */
+        }, /* comp */
+    },
+    {
+        "gray8a", /* name */
+        2, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_ALPHA, /* flags */
+        {
+            { 0, 1, 1, 0, 7 },        /* Y */
+            { 0, 1, 2, 0, 7 },        /* A */
+        }, /* comp */
+    },
+    {
+        "bgr48be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
+        {
+            { 0, 5, 5, 0, 15 },       /* R */
+            { 0, 5, 3, 0, 15 },       /* G */
+            { 0, 5, 1, 0, 15 },       /* B */
+        }, /* comp */
+    },
+    {
+        "bgr48le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
+        {
+            { 0, 5, 5, 0, 15 },       /* R */
+            { 0, 5, 3, 0, 15 },       /* G */
+            { 0, 5, 1, 0, 15 },       /* B */
+        }, /* comp */
+    },
+    {
+        "yuv420p9be", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 8 },        /* Y */
+            { 1, 1, 1, 0, 8 },        /* U */
+            { 2, 1, 1, 0, 8 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv420p9le", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 8 },        /* Y */
+            { 1, 1, 1, 0, 8 },        /* U */
+            { 2, 1, 1, 0, 8 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv420p10be", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 9 },        /* Y */
+            { 1, 1, 1, 0, 9 },        /* U */
+            { 2, 1, 1, 0, 9 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv420p10le", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 9 },        /* Y */
+            { 1, 1, 1, 0, 9 },        /* U */
+            { 2, 1, 1, 0, 9 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv422p10be", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 9 },        /* Y */
+            { 1, 1, 1, 0, 9 },        /* U */
+            { 2, 1, 1, 0, 9 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv422p10le", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 9 },        /* Y */
+            { 1, 1, 1, 0, 9 },        /* U */
+            { 2, 1, 1, 0, 9 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv444p9be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 8 },        /* Y */
+            { 1, 1, 1, 0, 8 },        /* U */
+            { 2, 1, 1, 0, 8 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv444p9le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 8 },        /* Y */
+            { 1, 1, 1, 0, 8 },        /* U */
+            { 2, 1, 1, 0, 8 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv444p10be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 9 },        /* Y */
+            { 1, 1, 1, 0, 9 },        /* U */
+            { 2, 1, 1, 0, 9 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv444p10le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 9 },        /* Y */
+            { 1, 1, 1, 0, 9 },        /* U */
+            { 2, 1, 1, 0, 9 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv422p9be", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 8 },        /* Y */
+            { 1, 1, 1, 0, 8 },        /* U */
+            { 2, 1, 1, 0, 8 },        /* V */
+        }, /* comp */
+    },
+    {
+        "yuv422p9le", /* name */
+        3, /* nb_components */
+        1, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR, /* flags */
+        {
+            { 0, 1, 1, 0, 8 },        /* Y */
+            { 1, 1, 1, 0, 8 },        /* U */
+            { 2, 1, 1, 0, 8 },        /* V */
+        }, /* comp */
+    },
+    {
+        "vda_vld", /* name */
+        0, /* nb_components */
+        1, /* log2_chroma_w */
+        1, /* log2_chroma_h */
+        PIX_FMT_HWACCEL, /* flags */
+    },
+    {
+        "gbrp", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 0, 1, 0, 7 },        /* R */
+            { 0, 0, 1, 0, 7 },        /* G */
+            { 1, 0, 1, 0, 7 },        /* B */
+        }, /* comp */
+    },
+    {
+        "gbrp9be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 1, 1, 0, 8 },        /* R */
+            { 0, 1, 1, 0, 8 },        /* G */
+            { 1, 1, 1, 0, 8 },        /* B */
+        }, /* comp */
+    },
+    {
+        "gbrp9le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 1, 1, 0, 8 },        /* R */
+            { 0, 1, 1, 0, 8 },        /* G */
+            { 1, 1, 1, 0, 8 },        /* B */
+        }, /* comp */
+    },
+    {
+        "gbrp10be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 1, 1, 0, 9 },        /* R */
+            { 0, 1, 1, 0, 9 },        /* G */
+            { 1, 1, 1, 0, 9 },        /* B */
+        }, /* comp */
+    },
+    {
+        "gbrp10le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 1, 1, 0, 9 },        /* R */
+            { 0, 1, 1, 0, 9 },        /* G */
+            { 1, 1, 1, 0, 9 },        /* B */
+        }, /* comp */
+    },
+    {
+        "gbrp16be", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_BE | PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 1, 1, 0, 15 },       /* R */
+            { 0, 1, 1, 0, 15 },       /* G */
+            { 1, 1, 1, 0, 15 },       /* B */
+        }, /* comp */
+    },
+    {
+        "gbrp16le", /* name */
+        3, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        {
+            { 2, 1, 1, 0, 15 },       /* R */
+            { 0, 1, 1, 0, 15 },       /* G */
+            { 1, 1, 1, 0, 15 },       /* B */
+        }, /* comp */
+    },
+    { 0 },
+    { 0 },
     {
         "yuva420p9be", /* name */
         4, /* nb_components */
@@ -854,71 +1360,193 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "vdpau_h264", /* name */
+        "vdpau", /* name */
         0, /* nb_components */
         1, /* log2_chroma_w */
         1, /* log2_chroma_h */
         PIX_FMT_HWACCEL, /* flags */
     },
-    {
-        "vdpau_mpeg1", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vdpau_mpeg2", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vdpau_wmv3", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vdpau_vc1", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vdpau_mpeg4", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "rgb48be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB | PIX_FMT_BE, /* flags */
-        {
-            { 0, 5, 1, 0, 15 },       /* R */
-            { 0, 5, 3, 0, 15 },       /* G */
-            { 0, 5, 5, 0, 15 },       /* B */
-        }, /* comp */
-    },
-    {
-        "rgb48le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 5, 1, 0, 15 },       /* R */
-            { 0, 5, 3, 0, 15 },       /* G */
-            { 0, 5, 5, 0, 15 },       /* B */
-        }, /* comp */
-    },
+    { "x360", 0, 1, 1, PIX_FMT_HWACCEL },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
+    { 0 },
     {
         "rgba64be", /* name */
         4, /* nb_components */
@@ -943,102 +1571,6 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
             { 0, 7, 3, 0, 15 },       /* G */
             { 0, 7, 5, 0, 15 },       /* B */
             { 0, 7, 7, 0, 15 },       /* A */
-        }, /* comp */
-    },
-    {
-        "rgb565be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 0, 3, 4 },        /* R */
-            { 0, 1, 1, 5, 5 },        /* G */
-            { 0, 1, 1, 0, 4 },        /* B */
-        }, /* comp */
-    },
-    {
-        "rgb565le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 2, 3, 4 },        /* R */
-            { 0, 1, 1, 5, 5 },        /* G */
-            { 0, 1, 1, 0, 4 },        /* B */
-        }, /* comp */
-    },
-    {
-        "rgb555be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 0, 2, 4 },        /* R */
-            { 0, 1, 1, 5, 4 },        /* G */
-            { 0, 1, 1, 0, 4 },        /* B */
-        }, /* comp */
-    },
-    {
-        "rgb555le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 2, 2, 4 },        /* R */
-            { 0, 1, 1, 5, 4 },        /* G */
-            { 0, 1, 1, 0, 4 },        /* B */
-        }, /* comp */
-    },
-    {
-        "rgb444be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 0, 0, 3 },        /* R */
-            { 0, 1, 1, 4, 3 },        /* G */
-            { 0, 1, 1, 0, 3 },        /* B */
-        }, /* comp */
-    },
-    {
-        "rgb444le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 2, 0, 3 },        /* R */
-            { 0, 1, 1, 4, 3 },        /* G */
-            { 0, 1, 1, 0, 3 },        /* B */
-        }, /* comp */
-    },
-    {
-        "bgr48be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 5, 5, 0, 15 },       /* R */
-            { 0, 5, 3, 0, 15 },       /* G */
-            { 0, 5, 1, 0, 15 },       /* B */
-        }, /* comp */
-    },
-    {
-        "bgr48le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_RGB, /* flags */
-        {
-            { 0, 5, 5, 0, 15 },       /* R */
-            { 0, 5, 3, 0, 15 },       /* G */
-            { 0, 5, 1, 0, 15 },       /* B */
         }, /* comp */
     },
     {
@@ -1068,156 +1600,79 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "bgr565be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 1, 0, 4 },        /* R */
-            { 0, 1, 1, 5, 5 },        /* G */
-            { 0, 1, 0, 3, 4 },        /* B */
-        }, /* comp */
-    },
-    {
-        "bgr565le", /* name */
+        "0rgb", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_RGB, /* flags */
         {
-            { 0, 1, 1, 0, 4 },        /* R */
-            { 0, 1, 1, 5, 5 },        /* G */
-            { 0, 1, 2, 3, 4 },        /* B */
+            { 0, 3, 2, 0, 7 },        /* R */
+            { 0, 3, 3, 0, 7 },        /* G */
+            { 0, 3, 4, 0, 7 },        /* B */
         }, /* comp */
     },
     {
-        "bgr555be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 1, 0, 4 },       /* R */
-            { 0, 1, 1, 5, 4 },       /* G */
-            { 0, 1, 0, 2, 4 },       /* B */
-        }, /* comp */
-    },
-    {
-        "bgr555le", /* name */
+        "rgb0", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_RGB, /* flags */
         {
-            { 0, 1, 1, 0, 4 },        /* R */
-            { 0, 1, 1, 5, 4 },        /* G */
-            { 0, 1, 2, 2, 4 },        /* B */
+            { 0, 3, 1, 0, 7 },        /* R */
+            { 0, 3, 2, 0, 7 },        /* G */
+            { 0, 3, 3, 0, 7 },        /* B */
+            { 0, 3, 4, 0, 7 },        /* A */
         }, /* comp */
     },
     {
-        "bgr444be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_RGB, /* flags */
-        {
-            { 0, 1, 1, 0, 3 },       /* R */
-            { 0, 1, 1, 4, 3 },       /* G */
-            { 0, 1, 0, 0, 3 },       /* B */
-        }, /* comp */
-    },
-    {
-        "bgr444le", /* name */
+        "0bgr", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_RGB, /* flags */
         {
-            { 0, 1, 1, 0, 3 },        /* R */
-            { 0, 1, 1, 4, 3 },        /* G */
-            { 0, 1, 2, 0, 3 },        /* B */
+            { 0, 3, 4, 0, 7 },        /* R */
+            { 0, 3, 3, 0, 7 },        /* G */
+            { 0, 3, 2, 0, 7 },        /* B */
         }, /* comp */
     },
     {
-        "vaapi_moco", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vaapi_idct", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vaapi_vld", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "yuv420p9le", /* name */
+        "bgr0", /* name */
         3, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_RGB, /* flags */
         {
-            { 0, 1, 1, 0, 8 },        /* Y */
-            { 1, 1, 1, 0, 8 },        /* U */
-            { 2, 1, 1, 0, 8 },        /* V */
+            { 0, 3, 3, 0, 7 },        /* R */
+            { 0, 3, 2, 0, 7 },        /* G */
+            { 0, 3, 1, 0, 7 },        /* B */
+            { 0, 3, 4, 0, 7 },        /* A */
         }, /* comp */
     },
     {
-        "yuv420p9be", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
+        "yuva444p", /* name */
+        4, /* nb_components */
+        0, /* log2_chroma_w */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR | PIX_FMT_ALPHA, /* flags */
         {
-            { 0, 1, 1, 0, 8 },        /* Y */
-            { 1, 1, 1, 0, 8 },        /* U */
-            { 2, 1, 1, 0, 8 },        /* V */
+            { 0, 0, 1, 0, 7 },        /* Y */
+            { 1, 0, 1, 0, 7 },        /* U */
+            { 2, 0, 1, 0, 7 },        /* V */
+            { 3, 0, 1, 0, 7 },        /* A */
         }, /* comp */
     },
     {
-        "yuv420p10le", /* name */
-        3, /* nb_components */
+        "yuva422p", /* name */
+        4, /* nb_components */
         1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
+        0, /* log2_chroma_h */
+        PIX_FMT_PLANAR | PIX_FMT_ALPHA, /* flags */
         {
-            { 0, 1, 1, 0, 9 },        /* Y */
-            { 1, 1, 1, 0, 9 },        /* U */
-            { 2, 1, 1, 0, 9 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv420p10be", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 9 },        /* Y */
-            { 1, 1, 1, 0, 9 },        /* U */
-            { 2, 1, 1, 0, 9 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv420p12le", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 11 },        /* Y */
-            { 1, 1, 1, 0, 11 },        /* U */
-            { 2, 1, 1, 0, 11 },        /* V */
+            { 0, 0, 1, 0, 7 },        /* Y */
+            { 1, 0, 1, 0, 7 },        /* U */
+            { 2, 0, 1, 0, 7 },        /* V */
+            { 3, 0, 1, 0, 7 },        /* A */
         }, /* comp */
     },
     {
@@ -1233,15 +1688,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "yuv420p14le", /* name */
+        "yuv420p12le", /* name */
         3, /* nb_components */
         1, /* log2_chroma_w */
         1, /* log2_chroma_h */
         PIX_FMT_PLANAR, /* flags */
         {
-            { 0, 1, 1, 0, 13 },        /* Y */
-            { 1, 1, 1, 0, 13 },        /* U */
-            { 2, 1, 1, 0, 13 },        /* V */
+            { 0, 1, 1, 0, 11 },        /* Y */
+            { 1, 1, 1, 0, 11 },        /* U */
+            { 2, 1, 1, 0, 11 },        /* V */
         }, /* comp */
     },
     {
@@ -1257,87 +1712,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "yuv420p16le", /* name */
+        "yuv420p14le", /* name */
         3, /* nb_components */
         1, /* log2_chroma_w */
         1, /* log2_chroma_h */
         PIX_FMT_PLANAR, /* flags */
         {
-            { 0, 1, 1, 0, 15 },        /* Y */
-            { 1, 1, 1, 0, 15 },        /* U */
-            { 2, 1, 1, 0, 15 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv420p16be", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 15 },        /* Y */
-            { 1, 1, 1, 0, 15 },        /* U */
-            { 2, 1, 1, 0, 15 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv422p9le", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 8 },        /* Y */
-            { 1, 1, 1, 0, 8 },        /* U */
-            { 2, 1, 1, 0, 8 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv422p9be", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 8 },        /* Y */
-            { 1, 1, 1, 0, 8 },        /* U */
-            { 2, 1, 1, 0, 8 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv422p10le", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 9 },        /* Y */
-            { 1, 1, 1, 0, 9 },        /* U */
-            { 2, 1, 1, 0, 9 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv422p10be", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 9 },        /* Y */
-            { 1, 1, 1, 0, 9 },        /* U */
-            { 2, 1, 1, 0, 9 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv422p12le", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 11 },        /* Y */
-            { 1, 1, 1, 0, 11 },        /* U */
-            { 2, 1, 1, 0, 11 },        /* V */
+            { 0, 1, 1, 0, 13 },        /* Y */
+            { 1, 1, 1, 0, 13 },        /* U */
+            { 2, 1, 1, 0, 13 },        /* V */
         }, /* comp */
     },
     {
@@ -1353,15 +1736,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "yuv422p14le", /* name */
+        "yuv422p12le", /* name */
         3, /* nb_components */
         1, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_PLANAR, /* flags */
         {
-            { 0, 1, 1, 0, 13 },        /* Y */
-            { 1, 1, 1, 0, 13 },        /* U */
-            { 2, 1, 1, 0, 13 },        /* V */
+            { 0, 1, 1, 0, 11 },        /* Y */
+            { 1, 1, 1, 0, 11 },        /* U */
+            { 2, 1, 1, 0, 11 },        /* V */
         }, /* comp */
     },
     {
@@ -1377,111 +1760,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "yuv422p16le", /* name */
+        "yuv422p14le", /* name */
         3, /* nb_components */
         1, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_PLANAR, /* flags */
         {
-            { 0, 1, 1, 0, 15 },        /* Y */
-            { 1, 1, 1, 0, 15 },        /* U */
-            { 2, 1, 1, 0, 15 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv422p16be", /* name */
-        3, /* nb_components */
-        1, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 15 },        /* Y */
-            { 1, 1, 1, 0, 15 },        /* U */
-            { 2, 1, 1, 0, 15 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p16le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 15 },        /* Y */
-            { 1, 1, 1, 0, 15 },        /* U */
-            { 2, 1, 1, 0, 15 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p16be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 15 },        /* Y */
-            { 1, 1, 1, 0, 15 },        /* U */
-            { 2, 1, 1, 0, 15 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p10le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 9 },        /* Y */
-            { 1, 1, 1, 0, 9 },        /* U */
-            { 2, 1, 1, 0, 9 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p10be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 9 },        /* Y */
-            { 1, 1, 1, 0, 9 },        /* U */
-            { 2, 1, 1, 0, 9 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p9le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 8 },        /* Y */
-            { 1, 1, 1, 0, 8 },        /* U */
-            { 2, 1, 1, 0, 8 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p9be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 8 },        /* Y */
-            { 1, 1, 1, 0, 8 },        /* U */
-            { 2, 1, 1, 0, 8 },        /* V */
-        }, /* comp */
-    },
-    {
-        "yuv444p12le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR, /* flags */
-        {
-            { 0, 1, 1, 0, 11 },        /* Y */
-            { 1, 1, 1, 0, 11 },        /* U */
-            { 2, 1, 1, 0, 11 },        /* V */
+            { 0, 1, 1, 0, 13 },        /* Y */
+            { 1, 1, 1, 0, 13 },        /* U */
+            { 2, 1, 1, 0, 13 },        /* V */
         }, /* comp */
     },
     {
@@ -1497,15 +1784,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "yuv444p14le", /* name */
+        "yuv444p12le", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_PLANAR, /* flags */
         {
-            { 0, 1, 1, 0, 13 },        /* Y */
-            { 1, 1, 1, 0, 13 },        /* U */
-            { 2, 1, 1, 0, 13 },        /* V */
+            { 0, 1, 1, 0, 11 },        /* Y */
+            { 1, 1, 1, 0, 11 },        /* U */
+            { 2, 1, 1, 0, 11 },        /* V */
         }, /* comp */
     },
     {
@@ -1521,100 +1808,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "dxva2_vld", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "vda_vld", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
-    },
-    {
-        "gray8a", /* name */
-        2, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_ALPHA, /* flags */
-        {
-            { 0, 1, 1, 0, 7 },        /* Y */
-            { 0, 1, 2, 0, 7 },        /* A */
-        }, /* comp */
-    },
-    {
-        "gbrp", /* name */
+        "yuv444p14le", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
-        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
+        PIX_FMT_PLANAR, /* flags */
         {
-            { 2, 0, 1, 0, 7 },        /* R */
-            { 0, 0, 1, 0, 7 },        /* G */
-            { 1, 0, 1, 0, 7 },        /* B */
-        }, /* comp */
-    },
-    {
-        "gbrp9le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
-        {
-            { 2, 1, 1, 0, 8 },        /* R */
-            { 0, 1, 1, 0, 8 },        /* G */
-            { 1, 1, 1, 0, 8 },        /* B */
-        }, /* comp */
-    },
-    {
-        "gbrp9be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
-        {
-            { 2, 1, 1, 0, 8 },        /* R */
-            { 0, 1, 1, 0, 8 },        /* G */
-            { 1, 1, 1, 0, 8 },        /* B */
-        }, /* comp */
-    },
-    {
-        "gbrp10le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
-        {
-            { 2, 1, 1, 0, 9 },        /* R */
-            { 0, 1, 1, 0, 9 },        /* G */
-            { 1, 1, 1, 0, 9 },        /* B */
-        }, /* comp */
-    },
-    {
-        "gbrp10be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
-        {
-            { 2, 1, 1, 0, 9 },        /* R */
-            { 0, 1, 1, 0, 9 },        /* G */
-            { 1, 1, 1, 0, 9 },        /* B */
-        }, /* comp */
-    },
-    {
-        "gbrp12le", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
-        {
-            { 2, 1, 1, 0, 11 },        /* R */
-            { 0, 1, 1, 0, 11 },        /* G */
-            { 1, 1, 1, 0, 11 },        /* B */
+            { 0, 1, 1, 0, 13 },        /* Y */
+            { 1, 1, 1, 0, 13 },        /* U */
+            { 2, 1, 1, 0, 13 },        /* V */
         }, /* comp */
     },
     {
@@ -1630,15 +1832,15 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "gbrp14le", /* name */
+        "gbrp12le", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
         {
-            { 2, 1, 1, 0, 13 },        /* R */
-            { 0, 1, 1, 0, 13 },        /* G */
-            { 1, 1, 1, 0, 13 },        /* B */
+            { 2, 1, 1, 0, 11 },        /* R */
+            { 0, 1, 1, 0, 11 },        /* G */
+            { 1, 1, 1, 0, 11 },        /* B */
         }, /* comp */
     },
     {
@@ -1654,35 +1856,16 @@ const AVPixFmtDescriptor av_pix_fmt_descriptors[AV_PIX_FMT_NB] = {
         }, /* comp */
     },
     {
-        "gbrp16le", /* name */
+        "gbrp14le", /* name */
         3, /* nb_components */
         0, /* log2_chroma_w */
         0, /* log2_chroma_h */
         PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
         {
-            { 2, 1, 1, 0, 15 },       /* R */
-            { 0, 1, 1, 0, 15 },       /* G */
-            { 1, 1, 1, 0, 15 },       /* B */
+            { 2, 1, 1, 0, 13 },        /* R */
+            { 0, 1, 1, 0, 13 },        /* G */
+            { 1, 1, 1, 0, 13 },        /* B */
         }, /* comp */
-    },
-    {
-        "gbrp16be", /* name */
-        3, /* nb_components */
-        0, /* log2_chroma_w */
-        0, /* log2_chroma_h */
-        PIX_FMT_BE | PIX_FMT_PLANAR | PIX_FMT_RGB, /* flags */
-        {
-            { 2, 1, 1, 0, 15 },       /* R */
-            { 0, 1, 1, 0, 15 },       /* G */
-            { 1, 1, 1, 0, 15 },       /* B */
-        }, /* comp */
-    },
-    {
-        "vdpau", /* name */
-        0, /* nb_components */
-        1, /* log2_chroma_w */
-        1, /* log2_chroma_h */
-        PIX_FMT_HWACCEL, /* flags */
     },
 };
 
@@ -1776,12 +1959,8 @@ char *av_get_pix_fmt_string (char *buf, int buf_size, enum AVPixelFormat pix_fmt
     return buf;
 }
 
-static const AVPixFmtDescriptor x360_desc = { "x360", 0, 1, 1, PIX_FMT_HWACCEL };
-
 const AVPixFmtDescriptor *av_pix_fmt_desc_get(enum AVPixelFormat pix_fmt)
 {
-    if (pix_fmt == AV_PIX_FMT_X360)     /* not in the table: its order does not follow the enum */
-        return &x360_desc;
     if (pix_fmt < 0 || pix_fmt >= AV_PIX_FMT_NB)
         return NULL;
     return &av_pix_fmt_descriptors[pix_fmt];

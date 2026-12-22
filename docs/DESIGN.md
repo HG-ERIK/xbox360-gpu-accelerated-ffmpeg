@@ -29,7 +29,7 @@ the GPU builds N. Each slice's IDCT and motion compensation are queued as soon a
   opens (h264.c sets the coded size before calling get_format) and installs the hooks `ff_h264_gpujob_begin` and
   `ff_h264_gpujob_end` around each access unit's parse. `frame_start` puts the plane set's `X360HwPicture` in
   `AVFrame.data[3]`. FFmpeg's default `get_format` skips the format (hardware flag).
-- `pixdesc.c`: this tree's descriptor table is not in enum order; `AV_PIX_FMT_X360` gets its own descriptor.
+- `pixdesc.c`: the port's descriptor table did not follow the enum order; it does now, and `AV_PIX_FMT_X360` is in it.
 - `h264_loopfilter.c`: the boundary strength tables are exported so the GPU computes the same edges.
 - `h264.c`: more slice contexts than threads (`ff_h264_slice_contexts`), so all slices of a picture are
   dispatched at once.
