@@ -79,7 +79,7 @@ typedef struct GpuJob {
 } GpuJob;
 
 #define GJ_MAXJOBS 8
-#define GJ_MAXSETS (20 + GJ_MAXJOBS - 3)    /* 16 references, 4 the app holds, 1 per picture parsed ahead */
+#define GJ_MAXSETS (24 + GJ_MAXJOBS - 3)    /* 16 references, 8 the app holds, 1 per picture parsed ahead; at most 32 */
 
 /* Before the parse of an access unit (on the decoding thread; frame threads: in the setup phase): the picture's job,
  * NULL for software decoding. After it: queues the GPU passes, in decoding order, on the thread that called

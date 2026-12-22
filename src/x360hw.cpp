@@ -135,20 +135,57 @@ static int end_picture(AVCodecContext *c, const AVFrame *f, int ret, int *got)
     return ret;
 }
 
-/* FFmpeg's parse still uses its own picture buffers (reference lists, error concealment): plain 4:2:0 ones. */
+/* The parse needs a picture buffer per picture (it tells references apart by address) but no pixels: all pictures share
+ * one buffer, 16 bytes apart. Error concealment writes there, nothing reads it. */
+const int NBUF = 256;
+static uint8_t *g_dummy;
+static int g_dummyLine, g_dummyRows;
+static volatile LONG g_dummyUsed[NBUF];
+
+static bool alloc_dummy(int w, int h)
+{
+    g_dummyLine = ((w + 31) & ~31) + 64;
+    g_dummyRows = ((h + 31) & ~31) + 66;
+    g_dummy = (uint8_t *)_aligned_malloc((g_dummyLine * g_dummyRows + NBUF * 16) * 2, 128);
+    return g_dummy != NULL;
+}
+
 static int get_buffer(AVCodecContext *c, AVFrame *f)
 {
     if (c->pix_fmt != AV_PIX_FMT_X360)      /* the decoder went on in software */
         return avcodec_default_get_buffer(c, f);
-    c->pix_fmt = AV_PIX_FMT_YUV420P;
-    int r = avcodec_default_get_buffer(c, f);
-    c->pix_fmt = AV_PIX_FMT_X360;
-    f->format = AV_PIX_FMT_X360;
+    int id = 0;
+    while (id < NBUF && InterlockedCompareExchange(&g_dummyUsed[id], 1, 0))
+        id++;
+    if (id == NBUF || !g_dummy)
+        return AVERROR(ENOMEM);
+    uint8_t *base = g_dummy + id * 16;
+    memset(f->data, 0, sizeof(f->data));
+    for (int i = 0; i < 3; i++) {
+        const int line = i ? g_dummyLine / 2 : g_dummyLine, edge = i ? 16 : 32;
+        f->linesize[i] = line;
+        f->base[i] = base;
+        f->data[i] = base + line * edge + edge;
+        base += line * (i ? g_dummyRows / 2 : g_dummyRows) + NBUF * 16;
+    }
+    f->base[3] = (uint8_t *)&g_dummyUsed[id];
+    f->extended_data = f->data;
+    f->type = FF_BUFFER_TYPE_USER;
     for (int k = 0; k < GJ_MAXSETS; k++) {          /* the visible size is known from here on */
         g_pics[k].width = c->width;
         g_pics[k].height = c->height;
     }
-    return r;
+    return 0;
+}
+
+static void release_buffer(AVCodecContext *c, AVFrame *f)
+{
+    if (f->type != FF_BUFFER_TYPE_USER) {
+        avcodec_default_release_buffer(c, f);
+        return;
+    }
+    InterlockedExchange((volatile LONG *)f->base[3], 0);
+    memset(f->data, 0, sizeof(f->data));
 }
 
 static void close_gpu(void)
@@ -168,6 +205,8 @@ static void close_gpu(void)
     ff_h264_gpujob_skip_loop_filter = AVDISCARD_DEFAULT;
     free(g_jobs);
     g_jobs = NULL;
+    _aligned_free(g_dummy);
+    g_dummy = NULL;
     g_open = false;
     g_ctx = NULL;
 }
@@ -187,12 +226,14 @@ static bool open_gpu(AVCodecContext *c)
     unsigned rb = 0;
     const void *res = NULL;
     g_jobs = (GpuJob *)calloc(njobs, sizeof(GpuJob));
-    if (!g_jobs || !gpu_deblock_open(c->coded_width, c->coded_height, true, g_jobs, njobs) ||
+    if (!g_jobs || !alloc_dummy(c->coded_width, c->coded_height) || !gpu_deblock_open(c->coded_width, c->coded_height, true, g_jobs, njobs) ||
         !gpu_idct_open(c->coded_width, c->coded_height, g_jobs, njobs) || !(res = gpu_idct_residual(&rb))) {
         gpu_idct_close();
         gpu_deblock_close();
         free(g_jobs);
         g_jobs = NULL;
+        _aligned_free(g_dummy);
+        g_dummy = NULL;
         return false;
     }
     g_njobs = njobs;
@@ -210,6 +251,7 @@ static bool open_gpu(AVCodecContext *c)
     ff_h264_slice_contexts = 16;            /* all slices of a picture in one dispatch (parse only) */
     ff_h264_gpujob_skip_loop_filter = u->skip_loop_filter;  /* the app's, for the GPU edges */
     c->skip_loop_filter = u->skip_loop_filter = AVDISCARD_ALL;  /* the GPU computes the edges from the parsed macroblocks */
+    c->release_buffer = u->release_buffer = release_buffer;
     c->get_buffer = u->get_buffer = get_buffer;     /* the frame threads take both from the application's context */
     gpu_deblock_set_residual(res, rb);
     gpu_deblock_set_full(true);

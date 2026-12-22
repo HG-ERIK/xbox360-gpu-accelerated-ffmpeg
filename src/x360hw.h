@@ -67,7 +67,7 @@ void x360hw_allow_interlaced(int on);
  * AV_PIX_FMT_X360 frame), so the CPU can read them. Drawing with the textures needs no wait. */
 void x360hw_wait(const struct AVFrame *f);
 /* A decoded frame's picture stays valid only until the next decode call. x360hw_frame_hold keeps it (its planes are
- * not reused) until x360hw_frame_release, up to 4 at a time (NULL beyond that). Call both on the thread that decodes, before the next decode call;
+ * not reused) until x360hw_frame_release, up to 4 at a time, 8 with FF_THREAD_FRAME (NULL beyond that). Call both on the thread that decodes, before the next decode call;
  * a player can then decode ahead and show the pictures at its own pace. Closing the decoder drops all holds. */
 X360HwPicture *x360hw_frame_hold(const struct AVFrame *f);
 void x360hw_frame_release(X360HwPicture *p);

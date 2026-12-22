@@ -672,6 +672,30 @@ extern "C"
  * Defaults. Could be overridden when building the inlined version of the dll.
  * See ptw32_InterlockedCompareExchange.c
  */
+#ifdef _XBOX
+/* Interlocked functions are no memory barriers on the Xbox 360: without these a lock does not order what it protects. */
+#include <ppcintrinsics.h>
+static __inline LONG ptw32_xbox_exchange (LONG volatile *p, LONG v)
+{
+  LONG r;
+  __lwsync ();
+  r = InterlockedExchange (p, v);
+  __lwsync ();
+  return r;
+}
+static __inline LONG ptw32_xbox_compare_exchange (LONG volatile *p, LONG v, LONG c)
+{
+  LONG r;
+  __lwsync ();
+  r = InterlockedCompareExchange (p, v, c);
+  __lwsync ();
+  return r;
+}
+#define PTW32_INTERLOCKED_EXCHANGE(p, v) ptw32_xbox_exchange ((LONG volatile *) (p), (LONG) (v))
+#define PTW32_INTERLOCKED_COMPARE_EXCHANGE(p, v, c) \
+  ((PTW32_INTERLOCKED_LONG) ptw32_xbox_compare_exchange ((LONG volatile *) (p), (LONG) (v), (LONG) (c)))
+#endif
+
 #ifndef PTW32_INTERLOCKED_COMPARE_EXCHANGE
 #define PTW32_INTERLOCKED_COMPARE_EXCHANGE ptw32_interlocked_compare_exchange
 #endif

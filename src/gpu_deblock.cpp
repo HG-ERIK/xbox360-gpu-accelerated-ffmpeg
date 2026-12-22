@@ -204,7 +204,7 @@ bool g_gpuEdges;
  * picture (L8 textures), the residual of the GPU IDCT added, and written into the tiles over the copied-in pixels. */
 int g_mcl, g_mcc;                   /* job lists: luma 4x4 (16 bytes, by fraction class), chroma quadrants (32 bytes) */
 const int MAXSETS = GJ_MAXSETS;     /* output plane sets */
-const int MAXHELD = 4;
+int g_maxHeld;                       /* pictures the app may hold: 4, with frame threads 8 (a player decodes ahead) */
 int g_held[MAXSETS];                /* the app's holds per set (gpu_deblock_hold) */
 unsigned g_heldMask;
 const int MAXREF = 64;               /* MC reference slots: 0-31 frames; MBAFF field macroblocks 32 + 2 x frame + parity */
@@ -1921,7 +1921,8 @@ bool gpu_deblock_open(int width, int height, bool gpu_edges, GpuJob *jobs, int n
     g_setSize = g_planeV + g_planeC - g_plane;
     /* The planes are their own allocation (g_pmem). Export streams index at most 2^23 elements, so everything the
      * passes export (tiles, edge jobs) lies below g_rec; the shaders' float indices are exact below 2^24. */
-    g_nsets = 20 + (njobs > 2 ? njobs - 3 : 0);     /* frame threads: a picture parsed ahead has its set already */
+    g_maxHeld = njobs > 2 ? 8 : 4;
+    g_nsets = 16 + g_maxHeld + (njobs > 2 ? njobs - 3 : 0);     /* frame threads: a picture parsed ahead has its set already */
     for (int k = 0; k < g_nsets; k++)
         g_set[k] = g_plane + k * g_setSize;
     g_cur = 0;
@@ -2129,7 +2130,7 @@ int gpu_deblock_hold(int set, int delta)
         int n = 0;
         for (unsigned m = g_heldMask; m; m &= m - 1)
             n++;
-        if (n >= MAXHELD)
+        if (n >= g_maxHeld)
             return -1;
     }
     g_held[set] += delta;

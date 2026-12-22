@@ -316,7 +316,10 @@ static int alloc_picture(H264Context *h, Picture *pic)
 
     return 0;
 fail:
-    free_frame_buffer(h, pic);
+    if (pic->f.data[0])
+        free_frame_buffer(h, pic);
+    if (!pic->f.ref_index[1])           /* out of memory: no half of the tables for the next picture */
+        free_picture(h, pic);
     return (ret < 0) ? ret : AVERROR(ENOMEM);
 }
 

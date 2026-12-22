@@ -573,6 +573,7 @@ static int submit_packet(PerThreadContext *p, AVPacket *avpkt)
             pthread_mutex_unlock(&prev_thread->progress_mutex);
         }
 
+        __lwsync();                     /* state is read without the lock too: what it announces must be visible */
         err = update_context_from_thread(p->avctx, prev_thread->avctx, 0);
         if (err) {
             pthread_mutex_unlock(&p->mutex);
@@ -668,6 +669,7 @@ int ff_thread_decode_frame(AVCodecContext *avctx,
             pthread_mutex_unlock(&p->progress_mutex);
         }
 
+        __lwsync();
         if (ff_h264_gpujob_end && p->avpkt.size && avctx->codec_id == AV_CODEC_ID_H264)
             p->result = ff_h264_gpujob_end(p->avctx, &p->frame, p->result, &p->got_frame);
         p->avpkt.size = 0;              /* once per picture */
@@ -721,7 +723,11 @@ void ff_thread_await_progress(AVFrame *f, int n, int field)
     PerThreadContext *p;
     volatile int *progress = f->thread_opaque;
 
-    if (!progress || progress[field] >= n) return;
+    if (!progress) return;
+    if (progress[field] >= n) {
+        __lwsync();                     /* the pixels and vectors written before it */
+        return;
+    }
 
     p = f->owner->thread_opaque;
 
