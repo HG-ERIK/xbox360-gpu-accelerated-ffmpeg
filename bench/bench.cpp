@@ -8,7 +8,7 @@
  *   GPU overlapped    x360hw without waiting: the CPU parses the next picture while the GPU builds this one
  * With game:\list.txt (one file name in game:\ per line) it checks each listed clip instead: one FFmpeg run as the
  * reference, one GPU check run. game:\opts.txt (optional) sets the options of every decoder: low_delay,
- * skip=all|nonkey|bidir|nonref (skip_loop_filter), hold=1..4 (the check run holds that many pictures and checks
+ * skip=all|nonkey|bidir|nonref (skip_loop_filter), hold=1..4, 8 with frames= (the check run holds that many pictures and checks
  * each again when it releases it). */
 #include "../examples/common/app.h"
 
@@ -226,8 +226,8 @@ static void row_gpu(const app_clip *clip, bool check)
 {
     stats parse = { 0 }, wait = { 0 }, total = { 0 };
     int bad = 0, first_bad = -1, unsupported = -1, errors = 0, out = 0, per = clip->count + DRAIN, n = 0;
-    int gyuv_bad = 0, gyuv_first = -1, nheld = 0, held_out[4], held_bad = 0;
-    X360HwPicture *held[4];
+    int gyuv_bad = 0, gyuv_first = -1, nheld = 0, held_out[8], held_bad = 0;
+    X360HwPicture *held[8];
     float *ms = (float *)calloc(runs * per, sizeof(float));    /* parse time of every access unit, every run */
     AVFrame *f = avcodec_alloc_frame();
     for (int run = 0; run < runs && unsupported < 0; run++) {
@@ -329,7 +329,7 @@ void __cdecl main()
             else if (!strcmp(w, "skip=bidir")) app_skip_lf = AVDISCARD_BIDIR;
             else if (!strcmp(w, "skip=nonref")) app_skip_lf = AVDISCARD_NONREF;
             else if (!strncmp(w, "frames=", 7)) app_frame_threads = atoi(w + 7);
-            else if (!strncmp(w, "hold=", 5)) hold_n = atoi(w + 5) < 1 ? 0 : atoi(w + 5) > 4 ? 4 : atoi(w + 5);
+            else if (!strncmp(w, "hold=", 5)) hold_n = atoi(w + 5) < 1 ? 0 : atoi(w + 5) > 8 ? 8 : atoi(w + 5);
             app_log("option %s\n", w);
         }
         fclose(o);
