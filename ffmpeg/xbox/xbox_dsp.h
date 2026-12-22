@@ -32,7 +32,7 @@ extern unsigned ff_xbox_loopfilter_mask; /* change only with no decoder open */
 /*
  * Compares every VMX function with FFmpeg's C version on random data and
  * marks the ones that match; only those are ever installed. Must run once
- * before the first decoder is opened. log() receives one line per mismatch
+ * before the first decoder is opened; tests the loop filter only when XVMX_LOOPFILTER is set. log() receives one line per mismatch
  * and a summary. Returns the number of mismatching functions.
  */
 int ff_xbox_dsp_selftest(void (*log)(const char *line));

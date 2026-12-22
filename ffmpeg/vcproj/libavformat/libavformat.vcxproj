@@ -141,7 +141,6 @@
     <ClCompile Include="..\..\libavformat\utils.c" />
     <ClCompile Include="..\..\libavformat\vorbiscomment.c" />
     <!-- Xbox 360 SMB protocol -->
-    <ClCompile Include="..\..\libavformat\xb_smb_file.c" />
     <ClCompile Include="..\..\libavformat\file.c" />
     <!-- Container demuxers -->
     <ClCompile Include="..\..\libavformat\4xm.c" />

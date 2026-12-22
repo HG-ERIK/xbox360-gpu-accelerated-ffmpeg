@@ -401,7 +401,7 @@
 #define CONFIG_VDPAU 0
 #define CONFIG_VERSION3 0
 #define CONFIG_X11GRAB 0
-#define CONFIG_ZLIB 0
+#define CONFIG_ZLIB 1
 
 /* ============================================================
  * Video Decoders
@@ -1452,7 +1452,7 @@
 #define CONFIG_LIBRTMPS_PROTOCOL 0
 #define CONFIG_LIBRTMPT_PROTOCOL 0
 #define CONFIG_LIBRTMPTE_PROTOCOL 0
-#define CONFIG_SMBFILE_PROTOCOL 1
+#define CONFIG_SMBFILE_PROTOCOL 0
 
 /* Input/Output devices (all disabled) */
 #define CONFIG_ALSA_INDEV 0

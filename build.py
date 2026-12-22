@@ -32,9 +32,13 @@ FF_COMMON = ["/nologo", "/c", "/Ox", "/Ou", "/Oc", "/Oi", "/GF", "/Gy", "/MT", "
              "/D", "WIN32", "/D", "NDEBUG", "/D", "_WINDOWS", "/D", "_XBOX"]
 FF_LIBS = {   # name: (Visual Studio project of XBMC-360's FFmpeg, include dirs, forced includes, defines)
     "pthreads": ("pthreads/pthreads.vcxproj", ["../external/pthreads/"], [], ["HAVE_CONFIG_H", "PTW32_STATIC_LIB", "_LIB"]),
+    "zlib": ("external/zlib/zlib.vcxproj", ["."], [], []),
     "avutil": ("libavutil/libavutil.vcxproj", [r"..\external\include", r"..\.."], ["config.h"], ["HAVE_AV_CONFIG_H"]),
     "avcodec": ("libavcodec/libavcodec.vcxproj", [r"..\..", r"..\external\zlib", r"..\external\include"],
                 [r"libavutil/intmath.h", "config.h"], ["HAVE_AV_CONFIG_H"]),
+    "avformat": ("libavformat/libavformat.vcxproj", [r"..\..", r"..\external\zlib", r"..\external\include"], ["config.h"], ["HAVE_AV_CONFIG_H"]),
+    "swresample": ("libswresample/libswresample.vcxproj", [r"..\..", r"..\external\include"], ["config.h"], ["HAVE_AV_CONFIG_H"]),
+    "swscale": ("libswscale/libswscale.vcxproj", [r"..\..", r"..\external\include"], ["config.h"], ["HAVE_AV_CONFIG_H"]),
 }
 APP = ["/nologo", "/c", "/O2", "/Oi", "/GF", "/Gy", "/MT", "/GR-", "/W3", "/wd4996", "/TP", "/D", "NDEBUG", "/D", "__STDC_CONSTANT_MACROS",
        "/D", "_XBOX", "/I", os.path.join(ROOT, "src"), "/I", FFMPEG,
@@ -162,7 +166,7 @@ def xex(name, sources):
     jobs = [(s, os.path.join(obj_dir, os.path.splitext(os.path.basename(s))[0] + ".obj"), APP) for s in sources]
     if not compile_all(jobs):
         return False
-    libs = [os.path.join(OUT, n + ".lib") for n in ("x360hw", "avcodec", "avutil", "pthreads")]
+    libs = [os.path.join(OUT, n + ".lib") for n in ("x360hw", "avformat", "avcodec", "swresample", "swscale", "avutil", "zlib", "pthreads")]
     exe = os.path.join(OUT, name + ".exe")
     rsp = exe + ".rsp"
     with open(rsp, "w") as f:
@@ -183,7 +187,7 @@ def xex(name, sources):
 def main():
     os.makedirs(OUT, exist_ok=True)
     what = sys.argv[1:] or ["all"]
-    ok = all(ffmpeg_lib(n) for n in ("pthreads", "avutil", "avcodec"))
+    ok = all([ffmpeg_lib(n) for n in FF_LIBS])
     if ok and "ffmpeg" not in what:
         ok = (shaders() and x360hw_lib()
               and xex("player", [os.path.join(ROOT, "examples", "player", "main.cpp")])

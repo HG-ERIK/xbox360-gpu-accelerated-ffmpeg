@@ -273,6 +273,6 @@ static void app_log_line(const char *line) { app_log("%s", line); }
  * decoder. The VMX loop filter stays off: it is not bit-exact. */
 static void app_cpu_dsp(void)
 {
-    ff_xbox_dsp_selftest(app_log_line);
     ff_xbox_vmx_flags = XVMX_ALL & ~XVMX_LOOPFILTER;
+    ff_xbox_dsp_selftest(app_log_line);
 }

@@ -1125,7 +1125,6 @@ int ff_xbox_dsp_selftest(void (*log)(const char *line))
     ff_h264dsp_init(&dc, 8, 1);
     ff_xbox_vmx_flags = saved;
 
-    if (log) log("vmx selftest: C reference init complete; QPEL begin\n");
     for (s = 0; s < 2; s++) {
         int n = s ? 8 : 16;
         for (op = 0; op < 2; op++) {
@@ -1134,11 +1133,6 @@ int ff_xbox_dsp_selftest(void (*log)(const char *line))
                 qpel_mc_func cf = op ? qc.avg_h264_qpel_pixels_tab[s][p] : qc.put_h264_qpel_pixels_tab[s][p];
                 qpel_mc_func vf = vmx_qpel[s][op][p];
                 int ok = 1;
-                if (log) {
-                    _snprintf(line,sizeof(line),"vmx selftest: QPEL size %d op %d pos %d begin\n",n,op,p);
-                    line[sizeof(line)-1]=0; log(line);
-                }
-
                 for (trial = 0; trial < 64 && ok; trial++) {
                     /* Rows -2..n+3 and columns -2..n+3 (+16 over-read) must stay inside src. */
                     uint8_t *sp = src + 3 * T_STRIDE + 3 + (trial & 15);
@@ -1191,7 +1185,6 @@ int ff_xbox_dsp_selftest(void (*log)(const char *line))
         }
     }
 
-    if (log) log("vmx selftest: chroma complete; IDCT begin\n");
     /* Detect whether FFmpeg's C IDCT clears block[0] itself. */
     memset(dref, 0, sizeof(dref));
     memset(bref, 0, sizeof(bref));
@@ -1257,10 +1250,9 @@ int ff_xbox_dsp_selftest(void (*log)(const char *line))
         }
     }
 
-    if (log) log("vmx selftest: IDCT batches begin\n");
     failures += test_idct_batches(&dc, log);
-    if (log) log("vmx selftest: IDCT batches complete; LOOPFILTER begin\n");
-    failures += test_loopfilters(&dc, log);
+    if (saved & XVMX_LOOPFILTER)            /* this one takes 4 seconds */
+        failures += test_loopfilters(&dc, log);
     tested = 1;
     if (log) {
         _snprintf(line, sizeof(line), "vmx selftest: qpel16 put %04x avg %04x, qpel8 put %04x avg %04x, "
