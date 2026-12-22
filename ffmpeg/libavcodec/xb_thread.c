@@ -685,7 +685,8 @@ int ff_thread_decode_frame(AVCodecContext *avctx,
         p->got_frame = 0;
 
         if (finished >= avctx->thread_count) finished = 0;
-    } while (!avpkt->size && !*got_picture_ptr && finished != fctx->next_finished);
+    } while (!avpkt->size && !*got_picture_ptr && finished != fctx->next_finished &&
+             p->result != AVERROR_PATCHWELCOME);     /* the application must see it to change to software */
 
     update_context_from_thread(avctx, p->avctx, 1);
 
